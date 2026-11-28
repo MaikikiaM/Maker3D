@@ -184,20 +184,26 @@ def _wheat_sculpt_field(
 
     if wheat_style in ("ploughed", "hybrid"):
         # Opción 2 refinada (v07) y modo híbrido (v10):
-        # En "hybrid", Parcelas 1 y 3 conservan surcos de arado limpios (0.88 mm),
-        # mientras Parcelas 2 y 4 reciben un lecho de rastrojo suave bajo las espigas 3D en pie.
+        # En "hybrid" (v13 FDM continuo 0.20mm), Parcelas 1 y 3 conservan surcos de arado limpios (0.88 mm),
+        # mientras Parcelas 2 y 4 forman un dosel continuo de olas de trigo densas (crestas >= 0.85-1.35 mm,
+        # sin bosque de micro-pinchos sueltos en aire).
         row_pitch_mm = 0.88
         for pid, ang_deg in parcel_angles_deg.items():
             m = (parcel_id == pid).astype(np.float64)
             if not np.any(m):
                 continue
             if wheat_style == "hybrid" and pid in STANDING_PARCELS_HYBRID:
-                thatch_bed = (
-                    1.32
-                    + 0.42 * np.clip(0.5 + 0.5 * fbm_tuft, 0.0, 1.0)
-                    + 0.18 * np.clip(0.5 + 0.5 * fbm_micro, 0.0, 1.0)
-                )
-                wheat_sculpt += m * thatch_bed
+                w_az = math.radians(-34.0 if pid == 2 else 52.0)
+                cw, sw = math.cos(w_az), math.sin(w_az)
+                # Olas suaves continuas barridas por el viento (Opción A pura: crestas continuas >= 1.1 mm sin nudos caóticos)
+                wu = X * cw + Y * sw + 0.35 * fbm_tuft + 1.45 * np.sin((X * (-sw) + Y * cw) / 11.0)
+                wv = -X * sw + Y * cw + 0.35 * fbm_tuft
+                swell_main = 0.5 + 0.5 * np.tanh(1.10 * np.cos(2.0 * math.pi * wu / 2.55)) / math.tanh(1.10)
+                swell_drift = 0.5 + 0.5 * np.cos(2.0 * math.pi * wv / 6.8 + 0.6 * np.sin(wu / 4.2))
+                gust = 0.84 + 0.16 * np.sin(wu / 8.0 + wv / 10.5 + 0.7 * pid)
+                # Cama elevada continua 1.35..2.45 mm sobre soil_z (contraste neto frente a los surcos bajos 0.14..0.55 mm)
+                canopy = gust * (1.35 + 0.72 * swell_main + 0.32 * swell_drift + 0.18 * (0.5 + 0.5 * fbm_tuft))
+                wheat_sculpt += m * canopy
                 continue
             th = math.radians(ang_deg)
             ct, st = math.cos(th), math.sin(th)
@@ -1132,33 +1138,30 @@ def _make_standing_wheat_stalk(
     ph: float,
     sem_map: Optional[Dict[int, int]] = None,
 ):
-    """Espiga individual de alta densidad (>= 0.41 mm y max_r <= 0.315 mm) con inclinación universal por cota para zero-cruces."""
-    n_rad = 9
-    n_len = 8
+    """Manojo agrupado grueso (>= 1.10-1.50 mm de sección mínima, imprimible sin bosque de micro-postes en 0.20 mm)."""
+    n_rad = 24
+    n_len = 10
     th = np.linspace(0.0, 2.0 * math.pi, n_rad, endpoint=False)
     rings = np.zeros((n_len, n_rad, 3), dtype=np.float64)
-    z_bot = -1.35
+    z_bot = -1.25
     span = height - z_bot
     for iz, s in enumerate(np.linspace(0.0, 1.0, n_len)):
-        if s <= 0.38:
-            r_base = 0.225 * r_scale
-        elif s <= 0.56:
-            t_m = (s - 0.38) / 0.18
-            r_base = (0.225 * (1.0 - t_m) + 0.255 * t_m) * r_scale
-        elif s <= 0.88:
-            t_e = (s - 0.56) / 0.32
-            r_base = (0.255 * (1.0 - t_e) + 0.190 * t_e) * r_scale
+        if s <= 0.45:
+            r_base = (0.72 - 0.06 * s) * r_scale  # diámetro ~1.40 mm en arranque
+        elif s <= 0.85:
+            t_e = (s - 0.45) / 0.40
+            r_base = (0.69 * (1.0 - t_e) + 0.60 * t_e) * r_scale  # diámetro ~1.20-1.38 mm en cuerpo
         else:
-            t_c = (s - 0.88) / 0.12
-            r_base = max(0.13, (0.190 * (1.0 - t_c) + 0.132 * t_c) * r_scale)
+            t_c = (s - 0.85) / 0.15
+            r_base = max(0.52, (0.60 * (1.0 - t_c) + 0.53 * t_c) * r_scale)  # copa roma >= 1.04 mm
 
-        ear_w = max(0.0, min(1.0, (s - 0.34) / 0.16)) * (1.0 - max(0.0, (s - 0.90) / 0.10))
-        kernel = 1.0 + ear_w * (0.145 * np.cos(4.0 * th + 13.0 * s + ph) + 0.055 * np.cos(8.0 * th - 7.0 * s))
-        rr = np.clip(r_base * kernel, 0.13, 0.285)
+        ear_w = max(0.0, min(1.0, (s - 0.25) / 0.18)) * (1.0 - 0.35 * max(0.0, (s - 0.88) / 0.12))
+        # 5 estrías suaves de manojo atado/agrupado en espiga sin aristas finas
+        flutes = 1.0 + ear_w * (0.10 * np.cos(5.0 * th + 2.2 * s + ph) + 0.04 * np.cos(10.0 * th - 1.5 * s))
+        rr = np.clip(r_base * flutes, 0.50, 0.82)
 
         dz_above = max(0.0, z_bot + s * span)
-        # Curvatura función exclusiva de la altura sobre el suelo: vecinos de distinta altura jamás convergen ni cruzan
-        bend_mm = 0.13 * dz_above * (1.0 + 0.12 * dz_above)
+        bend_mm = 0.22 * dz_above * (1.0 + 0.10 * dz_above)
         rings[iz, :, 0] = x + wind_x * bend_mm + rr * np.cos(th)
         rings[iz, :, 1] = y + wind_y * bend_mm + rr * np.sin(th)
         rings[iz, :, 2] = z_base + z_bot + s * span
@@ -1173,36 +1176,35 @@ def build_standing_wheat_field(
     seed: int = 911,
     sem_map: Optional[Dict[int, int]] = None,
 ) -> List:
-    """Puebla Parcelas 2 y 4 con ~3,700+ espigas densas disyuntas (min_sp >= 0.59 mm > 2*0.285 mm) sobre lecho de rastrojo alto."""
+    """Añade ~55-75 manojos gruesos agrupados (>= 1.15 mm, separación >= 3.2 mm) sobre las crestas del dosel continuo P2/P4."""
     rng = np.random.default_rng(seed)
     dem = fields["dem"]
     wm = fields["wheat_mask"]
     pid_arr = fields["parcel_id"]
     fbm = fields["fbm_fine"]
 
-    # Grid espacial acelerado para comprobación O(1) de distancia mínima >= 0.59 mm
-    cell = 0.60
+    cell = 3.25
     grid: Dict[Tuple[int, int], List[Tuple[float, float]]] = {}
     stalks: List = []
 
-    for _ in range(95000):
-        cx = float(rng.uniform(-APOTHEM + 3.4, APOTHEM - 3.4))
-        cy = float(rng.uniform(-R + 3.6, 1.5))
+    for _ in range(18000):
+        cx = float(rng.uniform(-APOTHEM + 4.0, APOTHEM - 4.0))
+        cy = float(rng.uniform(-R + 4.2, 0.8))
         ix = max(0, min(pid_arr.shape[1] - 1, int(round((cx + R) / (2.0 * R) * (pid_arr.shape[1] - 1)))))
         iy = max(0, min(pid_arr.shape[0] - 1, int(round((cy + R) / (2.0 * R) * (pid_arr.shape[0] - 1)))))
         pid = int(pid_arr[iy, ix])
         if pid not in STANDING_PARCELS_HYBRID:
             continue
         w_val = _bilinear(wm, cx, cy)
-        if w_val < 0.30:
+        if w_val < 0.55:
             continue
-        if any(math.hypot(cx - bx, cy - by) < 1.65 for bx, by in bush_centers):
+        if any(math.hypot(cx - bx, cy - by) < 2.2 for bx, by in bush_centers):
             continue
-        if any(math.hypot(cx - stx, cy - sty) < 1.32 for stx, sty in stone_centers):
+        if any(math.hypot(cx - stx, cy - sty) < 1.9 for stx, sty in stone_centers):
             continue
 
         gx_c, gy_c = int(math.floor(cx / cell)), int(math.floor(cy / cell))
-        min_d = float(rng.uniform(0.59, 0.68))
+        min_d = float(rng.uniform(3.15, 3.85))
         too_close = False
         for nx in (gx_c - 1, gx_c, gx_c + 1):
             for ny in (gy_c - 1, gy_c, gy_c + 1):
@@ -1220,23 +1222,21 @@ def build_standing_wheat_field(
         grid.setdefault((gx_c, gy_c), []).append((cx, cy))
 
         fbm_v = _bilinear(fbm, cx, cy)
-        wind_az = (math.radians(-34.0) if pid == 2 else math.radians(52.0)) + 0.36 * math.sin(cx / 11.5 + cy / 13.0)
+        wind_az = (math.radians(-34.0) if pid == 2 else math.radians(52.0)) + 0.30 * math.sin(cx / 12.0 + cy / 13.0)
         wx_dir, wy_dir = math.cos(wind_az), math.sin(wind_az)
         cz = Z_BASE - 0.55 + _bilinear(dem, cx, cy)
-        # Oleaje orgánico de alturas por matas y brisa (1.35..2.55 mm por encima del lecho 1.3..1.8 mm -> 2.7..4.2 mm total)
-        clump_wave = 0.5 + 0.5 * math.sin(cx * 1.45 + 1.8 * fbm_v) * math.cos(cy * 1.45 - 1.5 * fbm_v)
-        h_stalk = (1.35 + 0.75 * clump_wave + 0.45 * (0.5 + 0.5 * math.sin(cx / 7.2 - cy / 8.5 + fbm_v))) * (0.45 + 0.55 * w_val)
+        h_tuft = float(rng.uniform(0.72, 1.15)) * (0.65 + 0.35 * w_val)
         stalks.append(
             _make_standing_wheat_stalk(
-                cx, cy, cz, h_stalk, wx_dir, wy_dir,
-                r_scale=float(rng.uniform(0.92, 1.00)),
+                cx, cy, cz, h_tuft, wx_dir, wy_dir,
+                r_scale=float(rng.uniform(0.95, 1.12)),
                 ph=float(rng.uniform(0.0, 6.28)),
                 sem_map=sem_map,
             )
         )
 
-    patches = [mf.Manifold.compose(stalks[k : k + 256]) for k in range(0, len(stalks), 256)]
-    print(f"[CampoClay Hybrid] Espigas ultra-densas en Parcelas {STANDING_PARCELS_HYBRID}: {len(stalks)} tallos en {len(patches)} bloques disyuntos.", flush=True)
+    patches = [mf.Manifold.compose(stalks[k : k + 32]) for k in range(0, len(stalks), 32)]
+    print(f"[CampoClay Hybrid v13] Manojos gruesos (>=1.1mm) en Parcelas {STANDING_PARCELS_HYBRID}: {len(stalks)} en {len(patches)} bloques.", flush=True)
     return patches
 
 
@@ -1377,8 +1377,9 @@ def build_agricultural_props_manifold(
     props.append(_make_hand_plow(px, py, Z_BASE - 0.55 + _bilinear(dem, px, py), yaw_deg=28.0, sem_map=sem_map))
 
     if wheat_style == "hybrid":
-        bundles_list = build_standing_wheat_field(fields, bush_centers, stone_centers, seed=seed + 204, sem_map=sem_map)
-        props.extend(bundles_list)
+        # Opción A pura en v13: Parcelas 2 y 4 usan ondas continuas conectadas sin bosque de postes sueltos;
+        # la textura bloqueada 4K + DetailMask aporta el detalle fino de espigas individuales sin retracciones.
+        pass
 
     print(
         f"[CampoClay v2.1] Props: {len(oak_spots)} frondosos + {len(cypress_spots)} cipreses en lindes, "

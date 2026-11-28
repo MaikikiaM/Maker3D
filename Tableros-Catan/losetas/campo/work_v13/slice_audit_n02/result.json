@@ -1,0 +1,64 @@
+{
+    "error_string": "Success.",
+    "export_time": 12916,
+    "layer_height": 0.05999999865889549,
+    "plate_index": 0,
+    "prepare_time": 2666,
+    "return_code": 0,
+    "sliced_plates": [
+        {
+            "feature_type_times": {
+                "Bottom surface": 1561.20361328125,
+                "Bridge": 1390.035400390625,
+                "Custom": 34.65506362915039,
+                "Gap infill": 1617.7218017578125,
+                "Inner wall": 9754.5029296875,
+                "Internal solid infill": 10928.6630859375,
+                "Outer wall": 7891.37548828125,
+                "Overhang wall": 2.904977321624756,
+                "Sparse infill": 54198.55078125,
+                "Top surface": 1190.4715576171875,
+                "Travel": 4720.52294921875,
+                "Undefined": 4704.99267578125
+            },
+            "filament_change_times": 0,
+            "filaments": [
+                {
+                    "filament_id": "GFA00",
+                    "id": 1,
+                    "main_used_g": 81.13774108886719,
+                    "total_used_g": 81.13774108886719
+                }
+            ],
+            "generate_support_material_time": 3697,
+            "id": 1,
+            "infill_time": 20376,
+            "layer_filament_change": 0,
+            "main_predication": 93126.109375,
+            "make_perimeters_time": 7710,
+            "obj_cached_cnt": 0,
+            "objects": [
+                {
+                    "bbox": {
+                        "depth": 166.27688598632813,
+                        "height": 44.43501281738281,
+                        "width": 160.0,
+                        "x": 47.9999885559082,
+                        "y": 44.8615608215332,
+                        "z": 0.0
+                    },
+                    "id": 5,
+                    "name": "tile_clay_master.stl",
+                    "triangle_count": 3326224
+                }
+            ],
+            "sliced_time": 42259,
+            "sliced_time_with_cache": 9331,
+            "total_predication": 93145.203125,
+            "triangle_count": 3326224,
+            "warning_message": "It seems object tile_clay_master.stl has floating regions. Please re-orient the object or enable support generation."
+        }
+    ],
+    "sparse_infill_density": 15.0,
+    "wall_loops": 4
+}

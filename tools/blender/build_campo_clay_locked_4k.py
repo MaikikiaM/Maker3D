@@ -176,17 +176,48 @@ def generate_clay_locked_4k(work_dir: Path, res: int = 4096, seed: int = 409) ->
     )
 
     # Mezcla exacta usando las mismas máscaras del clay (`0.000 mm` de desfase)
-    # En parcelas de trigo en pie (`standing_m > 0`), pintar paja caída entrecruzada y tierra rica bajo las espigas 3D
+    # En parcelas de trigo en pie continuo (v13, `standing_m > 0`), pintar mar denso de espigas doradas orientadas al viento
+    # alineadas 1:1 a las crestas y valles de olas reales del clay (`ws`).
     if np.any(standing_m > 0.05):
-        straw_cross = np.maximum(
-            0.5 + 0.5 * np.cos(2.0 * math.pi * (X * 0.78 + Y * 0.62) / 0.13 + 3.0 * n_crisp),
-            0.5 + 0.5 * np.cos(2.0 * math.pi * (-X * 0.64 + Y * 0.77) / 0.15 - 2.8 * n_crisp),
+        sw_sel = (wm > 0.85) & (standing_m > 0.5)
+        sw_ws = ws[sw_sel] if np.any(sw_sel) else ws
+        sw_lo = float(np.percentile(sw_ws, 5.0))
+        sw_hi = float(np.percentile(sw_ws, 95.0))
+        billow_t = np.clip((ws - sw_lo) / max(sw_hi - sw_lo, 0.10), 0.0, 1.0)
+
+        wind_fib = np.zeros((res, res), dtype=np.float32)
+        wind_ears = np.zeros((res, res), dtype=np.float32)
+        for sp_id, wang in ((2, -34.0), (4, 52.0)):
+            ms = (pid == sp_id).astype(np.float32)
+            th_w = math.radians(wang)
+            cw, sw = math.cos(th_w), math.sin(th_w)
+            wu = X * cw + Y * sw + 1.0 * n_grain
+            wv = -X * sw + Y * cw + 1.2 * np.sin(wu * 0.5)
+            st_a = 0.5 + 0.5 * np.cos(2.0 * math.pi * wv / 0.11 + 2.4 * n_crisp)
+            st_b = 0.5 + 0.5 * np.cos(2.0 * math.pi * wv / 0.075 - 1.8 * n_crisp)
+            ear = 0.5 + 0.5 * np.cos(2.0 * math.pi * wu / 0.24 + 2.2 * n_grain + 1.2 * st_a)
+            wind_fib += ms * (0.55 * st_a + 0.45 * st_b)
+            wind_ears += ms * ear
+
+        sw_sig = np.clip(0.54 * billow_t + 0.30 * wind_fib + 0.22 * wind_ears * _smoothstep(0.18, 0.80, billow_t) + 0.08 * n_crisp - 0.08, 0.0, 1.0)
+        sw_shadow = np.array([0.44, 0.30, 0.10], dtype=np.float32)
+        sw_straw = np.array([0.76, 0.56, 0.19], dtype=np.float32)
+        sw_gold = np.array([0.93, 0.76, 0.34], dtype=np.float32)
+        sw_tip = np.array([0.99, 0.90, 0.54], dtype=np.float32)
+        s1 = _smoothstep(0.08, 0.38, sw_sig)[..., None]
+        s2 = _smoothstep(0.35, 0.74, sw_sig)[..., None]
+        s3 = _smoothstep(0.72, 0.96, sw_sig)[..., None]
+        standing_bed_rgb = (
+            sw_shadow[None, None, :] * (1.0 - s1)
+            + sw_straw[None, None, :] * (s1 * (1.0 - s2))
+            + sw_gold[None, None, :] * (s2 * (1.0 - s3))
+            + sw_tip[None, None, :] * s3
         )
-        thatch_lo = np.array([0.40, 0.27, 0.09], dtype=np.float32)
-        thatch_hi = np.array([0.78, 0.58, 0.21], dtype=np.float32)
-        thatch_t = np.clip(0.28 + 0.42 * straw_cross + 0.22 * stalk_fibers + 0.14 * n_crisp, 0.0, 1.0)[..., None]
-        standing_bed_rgb = thatch_lo[None, None, :] * (1.0 - thatch_t) + thatch_hi[None, None, :] * thatch_t
+        standing_bed_rgb *= np.clip(0.92 + 0.12 * n_macro + 0.08 * n_crisp, 0.76, 1.14)[..., None]
         wheat_rgb = wheat_rgb * (1.0 - standing_m[..., None]) + standing_bed_rgb * standing_m[..., None]
+        stalk_fibers = stalk_fibers * (1.0 - standing_m) + wind_fib * standing_m
+        ear_beads = ear_beads * (1.0 - standing_m) + wind_ears * standing_m
+        crest_presence = crest_presence * (1.0 - standing_m) + _smoothstep(0.16, 0.78, billow_t) * standing_m
 
     outer_mask = 1.0 - _smoothstep(3.8, 5.2, de) * _smoothstep(10.3, 11.7, dv)
     fence_verge = (1.0 - fcl) * (1.0 - np.clip(rm * 1.5, 0.0, 1.0))
