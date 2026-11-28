@@ -68,9 +68,10 @@ def generate_clay_locked_4k(work_dir: Path, res: int = 4096, seed: int = 409) ->
     ys = np.linspace(-R, R, res, dtype=np.float32)
     X, Y = np.meshgrid(xs, ys)
 
-    # Ruidos isotrópicos rápidos para variación de suelo, piedra y hierba
+    # Ruidos isotrópicos + micro-grano agudo (~32 px/mm) para paja, gravilla, humus y briznas de hierba
     n_macro = _multi_noise(res, seed=seed, sigmas=(110.0, 42.0, 14.0), weights=(0.45, 0.35, 0.20))
     n_grain = _multi_noise(res, seed=seed + 17, sigmas=(7.0, 2.8, 1.1), weights=(0.35, 0.38, 0.27))
+    n_crisp = _multi_noise(res, seed=seed + 53, sigmas=(3.2, 1.4, 0.6), weights=(0.32, 0.38, 0.30))
     rng = np.random.default_rng(seed + 99)
     n_speck = rng.normal(0.0, 1.0, size=(res, res)).astype(np.float32)
 
@@ -99,27 +100,28 @@ def generate_clay_locked_4k(work_dir: Path, res: int = 4096, seed: int = 409) ->
         u = X * ct + Y * st + 2.0 * np.sin((-X * st + Y * ct) / 18.0)
         v = -X * st + Y * ct
 
-        # Estrias finas de tallos (~0.15 mm entre fibras transversales, ~0.42 mm escalonadas a lo largo del surco)
-        f1 = 0.5 + 0.5 * np.cos(2.0 * math.pi * u / 0.165 + 1.3 * np.sin(v * 3.8 + p_id) + 0.85 * n_grain)
-        f2 = 0.5 + 0.5 * np.cos(2.0 * math.pi * u / 0.105 - 1.6 * np.cos(v * 5.4) + 0.65 * n_grain)
-        eb = 0.5 + 0.5 * np.cos(2.0 * math.pi * v / 0.34 + 2.4 * np.sin(u * 6.5) + 1.1 * n_grain)
-        stalk_fibers += m * (0.58 * f1 + 0.42 * f2)
+        # Estrias nítidas de tallos (~0.10-0.16 mm = 3-5 px entre fibras) + granos en cresta
+        f1 = 0.5 + 0.5 * np.cos(2.0 * math.pi * u / 0.155 + 1.4 * np.sin(v * 4.2 + p_id) + 1.05 * n_crisp)
+        f2 = 0.5 + 0.5 * np.cos(2.0 * math.pi * u / 0.095 - 1.8 * np.cos(v * 6.0) + 0.85 * n_crisp)
+        eb = 0.5 + 0.5 * np.cos(2.0 * math.pi * v / 0.30 + 2.6 * np.sin(u * 7.0) + 1.2 * n_grain)
+        stalk_fibers += m * (0.55 * f1 + 0.45 * f2)
         ear_beads += m * eb
 
-    # Las espigas micro-detalladas aparecen sobre la cresta/flanco del surco del clay; el fondo del surco queda tierra cálida
+    # Las espigas micro-detalladas aparecen sobre la cresta/flanco; el entresurco muestra grano mineral y humus
     crest_presence = _smoothstep(0.14, 0.72, ridge_t)
     stalk_signal = np.clip(
-        ridge_t * 0.72
-        + crest_presence * (0.28 * stalk_fibers + 0.18 * ear_beads - 0.14)
-        + 0.08 * slope_mag * (stalk_fibers - 0.5)
-        + 0.05 * n_grain,
+        ridge_t * 0.68
+        + crest_presence * (0.34 * stalk_fibers + 0.22 * ear_beads - 0.18)
+        + 0.10 * slope_mag * (stalk_fibers - 0.5)
+        + 0.08 * n_crisp
+        + 0.05 * n_speck * (1.0 - crest_presence),
         0.0,
         1.0,
     )
 
-    # Paleta rica inspirada en painted_campo_000_final (sRGB [0..1]) sin manchas negras ni parches artificiales
-    earth_trough = np.array([0.44, 0.30, 0.14], dtype=np.float32)
-    straw_base = np.array([0.66, 0.46, 0.17], dtype=np.float32)
+    # Paleta rica sRGB con motas oscuras en surco y brillo de espiga en cresta
+    earth_trough = np.array([0.39, 0.26, 0.12], dtype=np.float32)
+    straw_base = np.array([0.65, 0.45, 0.16], dtype=np.float32)
     tip_pal = np.array([
         [0.85, 0.65, 0.28],
         [0.88, 0.68, 0.31],  # P1 NW miel cálido
@@ -127,43 +129,46 @@ def generate_clay_locked_4k(work_dir: Path, res: int = 4096, seed: int = 409) ->
         [0.90, 0.71, 0.34],  # P3 NE trigo luminoso
         [0.84, 0.63, 0.27],  # P4 SE dorado intenso
     ], dtype=np.float32)[np.clip(pid, 0, 4)]
-    crest_hi = np.array([0.96, 0.84, 0.48], dtype=np.float32)
+    crest_hi = np.array([0.98, 0.87, 0.50], dtype=np.float32)
 
-    t1 = _smoothstep(0.05, 0.42, stalk_signal)[..., None]
-    t2 = _smoothstep(0.38, 0.80, stalk_signal)[..., None]
-    t3 = _smoothstep(0.76, 0.99, stalk_signal)[..., None]
+    t1 = _smoothstep(0.06, 0.40, stalk_signal)[..., None]
+    t2 = _smoothstep(0.36, 0.78, stalk_signal)[..., None]
+    t3 = _smoothstep(0.74, 0.98, stalk_signal)[..., None]
     wheat_rgb = (
         earth_trough[None, None, :] * (1.0 - t1)
         + straw_base[None, None, :] * (t1 * (1.0 - t2))
         + tip_pal * (t2 * (1.0 - t3))
         + crest_hi[None, None, :] * t3
     )
-    # Suave variación orgánica de madurez por zonas (viento/sol)
-    wheat_rgb *= np.clip(0.95 + 0.08 * n_macro + 0.05 * fbm, 0.82, 1.12)[..., None]
+    # Grano mineral en entresurcos + briznas paja/humus y variación de sol/viento
+    trough_grit = np.clip(0.92 + 0.16 * n_crisp + 0.10 * n_speck * (1.0 - crest_presence), 0.72, 1.22)[..., None]
+    wheat_rgb *= trough_grit * np.clip(0.95 + 0.08 * n_macro + 0.05 * fbm, 0.82, 1.12)[..., None]
 
-    # 3. Caminos rurales con gravilla/arena fina, roderas y paja dispersa en el claro agrícola
-    loam_light = np.array([0.63, 0.51, 0.35], dtype=np.float32)
-    loam_mid = np.array([0.49, 0.38, 0.25], dtype=np.float32)
-    loam_rut = np.array([0.32, 0.24, 0.15], dtype=np.float32)
+    # 3. Caminos rurales con gravilla/guijarros definidos (~2-5 px), roderas y paja dispersa en el claro agrícola
+    loam_light = np.array([0.65, 0.53, 0.37], dtype=np.float32)
+    loam_mid = np.array([0.48, 0.37, 0.24], dtype=np.float32)
+    loam_rut = np.array([0.29, 0.21, 0.13], dtype=np.float32)
+    pebble_hi = np.array([0.78, 0.72, 0.61], dtype=np.float32)
 
-    soil_tex = np.clip(0.5 + 0.28 * n_grain + 0.14 * n_macro + 0.10 * n_speck, 0.0, 1.0)
+    soil_tex = np.clip(0.5 + 0.32 * n_crisp + 0.18 * n_macro + 0.14 * n_speck, 0.0, 1.0)
     road_base = loam_mid[None, None, :] * (1.0 - soil_tex[..., None]) + loam_light[None, None, :] * soil_tex[..., None]
-    rut_w = np.clip(ruts * 5.5 + 0.38 * np.exp(-((d_road - 0.42) / 0.25) ** 2) * rm, 0.0, 1.0)[..., None]
+    gravel_peb = ((n_crisp > 0.92) & (n_speck > 0.35)).astype(np.float32)[..., None]
+    road_base = road_base * (1.0 - 0.55 * gravel_peb) + pebble_hi[None, None, :] * (0.55 * gravel_peb)
+    rut_w = np.clip(ruts * 5.5 + 0.42 * np.exp(-((d_road - 0.42) / 0.24) ** 2) * rm, 0.0, 1.0)[..., None]
     road_rgb = road_base * (1.0 - rut_w) + loam_rut[None, None, :] * rut_w
 
-    # Briznas finas de paja dorada sueltas en el claro agrícola junto a balas/rueda/arado
-    chaff_dir = np.clip(
-        0.5 + 0.5 * np.cos(2.0 * math.pi * (X * 0.72 + Y * 0.69) / 0.22 + 3.2 * n_grain),
-        0.0, 1.0,
-    )
-    chaff_mask = ((stm > 0.25) & (chaff_dir > 0.76) & (n_grain > 0.20)).astype(np.float32)[..., None]
-    clearing_rgb = road_base * 0.94 * (1.0 - 0.65 * chaff_mask) + np.array([0.84, 0.67, 0.31], dtype=np.float32)[None, None, :] * (0.65 * chaff_mask)
+    # Briznas finas definidas de paja dorada en el claro agrícola junto a balas/rueda/arado
+    chaff_a = 0.5 + 0.5 * np.cos(2.0 * math.pi * (X * 0.72 + Y * 0.69) / 0.14 + 3.4 * n_crisp)
+    chaff_b = 0.5 + 0.5 * np.cos(2.0 * math.pi * (-X * 0.55 + Y * 0.83) / 0.16 + 2.8 * n_grain)
+    chaff_mask = ((stm > 0.25) & (np.maximum(chaff_a, chaff_b) > 0.84) & (n_grain > 0.05)).astype(np.float32)[..., None]
+    clearing_rgb = road_base * 0.92 * (1.0 - 0.72 * chaff_mask) + np.array([0.89, 0.72, 0.32], dtype=np.float32)[None, None, :] * (0.72 * chaff_mask)
 
-    # 4. Hierba verde oliva con micro-briznas en márgenes, bajo vallas y pie de árboles
-    grass_dark = np.array([0.23, 0.34, 0.12], dtype=np.float32)
-    grass_mid = np.array([0.35, 0.46, 0.17], dtype=np.float32)
-    grass_sun = np.array([0.48, 0.59, 0.23], dtype=np.float32)
-    g_t = np.clip(0.50 + 0.24 * n_grain + 0.20 * fbm + 0.10 * n_speck, 0.0, 1.0)
+    # 4. Hierba verde oliva con briznas definidas (~2-4 px) en márgenes, bajo vallas y pie de árboles
+    grass_dark = np.array([0.18, 0.29, 0.09], dtype=np.float32)
+    grass_mid = np.array([0.34, 0.46, 0.16], dtype=np.float32)
+    grass_sun = np.array([0.54, 0.66, 0.25], dtype=np.float32)
+    blade = 0.5 + 0.5 * np.cos(2.0 * math.pi * (X * 0.81 - Y * 0.58) / 0.12 + 3.6 * n_crisp)
+    g_t = np.clip(0.45 + 0.30 * blade + 0.22 * n_crisp + 0.18 * fbm + 0.12 * n_speck, 0.0, 1.0)
     verge_rgb = np.where(
         (g_t < 0.5)[..., None],
         grass_dark[None, None, :] * (1.0 - 2.0 * g_t[..., None]) + grass_mid[None, None, :] * (2.0 * g_t[..., None]),
@@ -171,11 +176,15 @@ def generate_clay_locked_4k(work_dir: Path, res: int = 4096, seed: int = 409) ->
     )
 
     # Mezcla exacta usando las mismas máscaras del clay (`0.000 mm` de desfase)
-    # En parcelas de trigo en pie (`standing_m > 0`), pintar lecho dorado cálido bajo las matas 3D (creando profundidad natural entre manojos)
+    # En parcelas de trigo en pie (`standing_m > 0`), pintar paja caída entrecruzada y tierra rica bajo las espigas 3D
     if np.any(standing_m > 0.05):
-        thatch_lo = np.array([0.46, 0.31, 0.11], dtype=np.float32)
-        thatch_hi = np.array([0.74, 0.54, 0.19], dtype=np.float32)
-        thatch_t = np.clip(0.42 + 0.38 * stalk_fibers + 0.18 * n_grain + 0.08 * n_macro, 0.0, 1.0)[..., None]
+        straw_cross = np.maximum(
+            0.5 + 0.5 * np.cos(2.0 * math.pi * (X * 0.78 + Y * 0.62) / 0.13 + 3.0 * n_crisp),
+            0.5 + 0.5 * np.cos(2.0 * math.pi * (-X * 0.64 + Y * 0.77) / 0.15 - 2.8 * n_crisp),
+        )
+        thatch_lo = np.array([0.40, 0.27, 0.09], dtype=np.float32)
+        thatch_hi = np.array([0.78, 0.58, 0.21], dtype=np.float32)
+        thatch_t = np.clip(0.28 + 0.42 * straw_cross + 0.22 * stalk_fibers + 0.14 * n_crisp, 0.0, 1.0)[..., None]
         standing_bed_rgb = thatch_lo[None, None, :] * (1.0 - thatch_t) + thatch_hi[None, None, :] * thatch_t
         wheat_rgb = wheat_rgb * (1.0 - standing_m[..., None]) + standing_bed_rgb * standing_m[..., None]
 

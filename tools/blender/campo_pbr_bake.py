@@ -409,7 +409,15 @@ def compute_semantic_corner_attributes(
     loop_spec[:, 1] = np.repeat(f_metal, 3)
     loop_spec[:, 2] = np.repeat(f_bump, 3)
     loop_spec[:, 3] = np.repeat(f_nb_mix, 3)
-    return loop_col, loop_spec
+
+    # Máscara ortogonal de micro-detalle procedural por texel (R=Follaje, G=Madera/Corteza, B=Paja/Espiga, A=Piedra/Hierro)
+    f_det = np.zeros((n_f, 4), dtype=np.float32)
+    f_det[np.isin(face_slot, (SEM_OAK_LEAF, SEM_CYPRESS_LEAF, SEM_BUSH)), 0] = 1.0
+    f_det[np.isin(face_slot, (SEM_BARK, SEM_FENCE_WOOD, SEM_CART_WOOD)), 1] = 1.0
+    f_det[np.isin(face_slot, (SEM_STRAW, SEM_ROPE, SEM_WHEAT_CROWN, SEM_STANDING_WHEAT)), 2] = 1.0
+    f_det[np.isin(face_slot, (SEM_STONE, SEM_FENCE_BERM, SEM_IRON, SEM_WHEEL_BACK)), 3] = 1.0
+    loop_detail = np.repeat(f_det, 3, axis=0)
+    return loop_col, loop_spec, loop_detail
 
 
 def _build_lighting_and_cameras(sc, res_px: int = 1024):
@@ -443,14 +451,74 @@ def _build_lighting_and_cameras(sc, res_px: int = 1024):
         sc.collection.objects.link(lo)
 
 
+def _setup_atlas_pbr_material(
+    obj,
+    out_dir: Path,
+    prefix: str,
+    mat_name: str,
+    pack_images: bool = False,
+    nrm_strength: float = 0.90,
+) -> None:
+    import bpy
+
+    alb_p = out_dir / f"{prefix}albedo.png"
+    nrm_p = out_dir / f"{prefix}normal.png"
+    orm_p = out_dir / f"{prefix}orm.png"
+
+    obj.data.materials.clear()
+    m_org = bpy.data.materials.new(mat_name)
+    m_org.use_nodes = True
+    nt = m_org.node_tree
+    bsdf = next(n for n in nt.nodes if n.type == "BSDF_PRINCIPLED")
+
+    t_alb = nt.nodes.new("ShaderNodeTexImage")
+    im_alb = bpy.data.images.load(str(alb_p), check_existing=False)
+    im_alb.colorspace_settings.name = "sRGB"
+    if pack_images:
+        im_alb.pack()
+    t_alb.image = im_alb
+    nt.links.new(t_alb.outputs["Color"], bsdf.inputs["Base Color"])
+
+    t_orm = nt.nodes.new("ShaderNodeTexImage")
+    im_orm = bpy.data.images.load(str(orm_p), check_existing=False)
+    im_orm.colorspace_settings.name = "Non-Color"
+    if pack_images:
+        im_orm.pack()
+    t_orm.image = im_orm
+    sep = nt.nodes.new("ShaderNodeSeparateColor")
+    nt.links.new(t_orm.outputs["Color"], sep.inputs["Color"])
+    nt.links.new(sep.outputs["Green"], bsdf.inputs["Roughness"])
+    if "Metallic" in bsdf.inputs:
+        nt.links.new(sep.outputs["Blue"], bsdf.inputs["Metallic"])
+
+    t_nrm = nt.nodes.new("ShaderNodeTexImage")
+    im_nrm = bpy.data.images.load(str(nrm_p), check_existing=False)
+    im_nrm.colorspace_settings.name = "Non-Color"
+    if pack_images:
+        im_nrm.pack()
+    t_nrm.image = im_nrm
+    nrm_node = nt.nodes.new("ShaderNodeNormalMap")
+    nrm_node.inputs["Strength"].default_value = nrm_strength
+    nt.links.new(t_nrm.outputs["Color"], nrm_node.inputs["Color"])
+    nt.links.new(nrm_node.outputs["Normal"], bsdf.inputs["Normal"])
+
+    obj.data.materials.append(m_org)
+    obj.data.polygons.foreach_set("material_index", [0] * len(obj.data.polygons))
+    obj.data.update()
+
+
 def _setup_final_materials(obj, out_dir: Path, pack_images: bool = False):
     import bpy
+
+    has_plinth_slot = any(m and m.name == "Plinth_Gunmetal" for m in obj.data.materials)
+    if not has_plinth_slot:
+        _setup_atlas_pbr_material(obj, out_dir, "baked_", "Campo_PBR_8K", pack_images=pack_images, nrm_strength=0.85)
+        return
 
     alb_p = out_dir / "baked_albedo.png"
     nrm_p = out_dir / "baked_normal.png"
     orm_p = out_dir / "baked_orm.png"
 
-    has_plinth_slot = any(m and m.name == "Plinth_Gunmetal" for m in obj.data.materials)
     poly_mat = np.empty(len(obj.data.polygons), dtype=np.int32)
     obj.data.polygons.foreach_get("material_index", poly_mat)
     obj.data.materials.clear()
@@ -515,7 +583,7 @@ def _setup_final_materials(obj, out_dir: Path, pack_images: bool = False):
     nt.links.new(nrm_node.outputs["Normal"], bsdf.inputs["Normal"])
 
     obj.data.materials.append(m_org)
-    obj.data.polygons.foreach_set("material_index", poly_mat.tolist() if has_plinth_slot else [0] * len(poly_mat))
+    obj.data.polygons.foreach_set("material_index", poly_mat.tolist())
     obj.data.update()
 
 
@@ -534,102 +602,10 @@ def _assemble_pbr_mosaic(out_dir: Path) -> None:
     Image.fromarray(np.concatenate([top_row, bot_row], axis=0)).save(out_dir / "audit_6views_pbr.png")
 
 
-def run_prep_local(work_dir: Path) -> None:
+def _build_bake_material(mat_name: str, work_dir: Path, is_terrain: bool = True):
     import bpy
 
-    sys.path.insert(0, str(REPO_ROOT / "tools" / "blender"))
-    import catan_hero360_bake as cb
-
-    t0 = time.time()
-    print("[PBR 1/3 PrepLocal] Cargando malla semántica y campos...", flush=True)
-    mdata = np.load(str(work_dir / "clay_master_mesh.npz"))
-    V = mdata["vertices"].astype(np.float64)
-    F = mdata["faces"].astype(np.int32)
-    face_slot = mdata["face_slot"].astype(np.int32)
-
-    f_npz = np.load(str(work_dir / "campo_semantic_fields.npz"))
-    fields = {k: f_npz[k] for k in f_npz.files}
-
-    loop_col, loop_spec = compute_semantic_corner_attributes(V, F, face_slot, fields)
-    print(f"[PBR PrepLocal] Atributos CORNER calculados en {time.time() - t0:.1f}s (tris={len(F):,}).", flush=True)
-
-    plinth_p = cb.build_plinth_texture(work_dir, res=1024)
-
-    def _extract_submesh(mask_f: np.ndarray):
-        sub_f = F[mask_f]
-        u_v, inv = np.unique(sub_f.ravel(), return_inverse=True)
-        return V[u_v], inv.reshape(-1, 3)
-
-    pl_mask = face_slot == 0
-    org_mask = face_slot >= 1
-    V_pl, F_pl = _extract_submesh(pl_mask)
-    V_org, F_org = _extract_submesh(org_mask)
-    col_org = loop_col.reshape(len(F), 3, 4)[org_mask].reshape(-1, 4)
-    spec_org = loop_spec.reshape(len(F), 3, 4)[org_mask].reshape(-1, 4)
-
-    bpy.ops.wm.read_factory_settings(use_empty=True)
-    sc = bpy.context.scene
-    sc.render.engine = "CYCLES"
-
-    # Objeto 0: Catan_Campo_Plinth (malla ligera ~9.6k Δ con UV XY plana)
-    me_pl = bpy.data.meshes.new("Catan_Campo_Plinth_Mesh")
-    me_pl.from_pydata(V_pl.tolist(), [], F_pl.tolist())
-    uv_pl_lay = me_pl.uv_layers.new(name="UVMap")
-    uv_pl_lay.active = True
-    uv_pl_lay.active_render = True
-    n_lpl = len(me_pl.loops)
-    lvi_pl = np.empty(n_lpl, dtype=np.int32)
-    me_pl.loops.foreach_get("vertex_index", lvi_pl)
-    vpl_pts = V_pl[lvi_pl]
-    uv_pl_arr = np.column_stack([
-        np.clip((vpl_pts[:, 0] + R) / (2.0 * R), 0.0, 1.0),
-        np.clip((vpl_pts[:, 1] + R) / (2.0 * R), 0.0, 1.0),
-    ]).astype(np.float32)
-    uv_pl_lay.data.foreach_set("uv", uv_pl_arr.ravel())
-    me_pl.update()
-
-    # Material 0: Plinth_Gunmetal (empaquetado 1K ligero)
-    m_pl = bpy.data.materials.new("Plinth_Gunmetal")
-    m_pl.use_nodes = True
-    nt_p = m_pl.node_tree
-    bsdf_p = next(n for n in nt_p.nodes if n.type == "BSDF_PRINCIPLED")
-    bsdf_p.inputs["Roughness"].default_value = 0.44
-    if "Metallic" in bsdf_p.inputs:
-        bsdf_p.inputs["Metallic"].default_value = 0.22
-    t_pl = nt_p.nodes.new("ShaderNodeTexImage")
-    im_pl = bpy.data.images.load(str(plinth_p), check_existing=False)
-    im_pl.colorspace_settings.name = "sRGB"
-    im_pl.pack()
-    t_pl.image = im_pl
-    nt_p.links.new(t_pl.outputs["Color"], bsdf_p.inputs["Base Color"])
-    me_pl.materials.append(m_pl)
-
-    pl_obj = bpy.data.objects.new("Catan_Campo_Plinth", me_pl)
-    sc.collection.objects.link(pl_obj)
-
-    # Objeto 1: Catan_Campo (100% orgánico, sin duplicados ni Edit Mode en Colab)
-    me = bpy.data.meshes.new("Catan_Campo_PBR_Mesh")
-    me.from_pydata(V_org.tolist(), [], F_org.tolist())
-    me.polygons.foreach_set("use_smooth", [True] * len(F_org))
-
-    attr_col = me.color_attributes.new(name="Col", type="FLOAT_COLOR", domain="CORNER")
-    attr_col.data.foreach_set("color", col_org.ravel())
-    attr_spec = me.color_attributes.new(name="MatSpec", type="FLOAT_COLOR", domain="CORNER")
-    attr_spec.data.foreach_set("color", spec_org.ravel())
-
-    uv_layer = me.uv_layers.new(name="UVMap")
-    uv_layer.active = True
-    uv_layer.active_render = True
-    me.update()
-
-    obj = bpy.data.objects.new("Catan_Campo", me)
-    sc.collection.objects.link(obj)
-    bpy.ops.object.select_all(action="DESELECT")
-    obj.select_set(True)
-    bpy.context.view_layer.objects.active = obj
-
-    # Material 1: Organic_Campo_Bake (combina Col + Cycles AO + micro-ruido 3D para hornear en GPU)
-    m_org = bpy.data.materials.new("Organic_Campo_Bake")
+    m_org = bpy.data.materials.new(mat_name)
     m_org.use_nodes = True
     nt = m_org.node_tree
     bsdf = next(n for n in nt.nodes if n.type == "BSDF_PRINCIPLED")
@@ -641,19 +617,23 @@ def run_prep_local(work_dir: Path) -> None:
     sep = nt.nodes.new("ShaderNodeSeparateColor")
     nt.links.new(a_spec.outputs["Color"], sep.inputs["Color"])
 
+    a_det = nt.nodes.new("ShaderNodeAttribute")
+    a_det.attribute_name = "DetailMask"
+    sep_det = nt.nodes.new("ShaderNodeSeparateColor")
+    nt.links.new(a_det.outputs["Color"], sep_det.inputs["Color"])
+
     locked_alb_path = work_dir / "terrain_albedo_4k.png"
     locked_bmp_path = work_dir / "terrain_bump_4k.png"
     nb_ortho_path = work_dir / "nb_ortho_2k.png"
-    has_locked = locked_alb_path.exists()
-    has_nb = (not has_locked) and nb_ortho_path.exists()
+    has_locked = is_terrain and locked_alb_path.exists()
+    has_nb = is_terrain and (not has_locked) and nb_ortho_path.exists()
     t_coord = nt.nodes.new("ShaderNodeTexCoord")
 
-    # Conectar textura 4K bloqueada exactamente al clay (`terrain_albedo_4k.png`, [-64..+64]) o fallback Nano Banana
     t_bump_img = None
     if has_locked or has_nb:
         tex_path = locked_alb_path if has_locked else nb_ortho_path
         extent_mm = 64.0 if has_locked else 71.0
-        print(f"[PBR PrepLocal] Conectando textura planar exacta ({tex_path.name}, +/-{extent_mm} mm) por texel XY...", flush=True)
+        print(f"[PBR PrepLocal] ({mat_name}) Textura planar exacta ({tex_path.name}, +/-{extent_mm} mm)...", flush=True)
         sep_xyz = nt.nodes.new("ShaderNodeSeparateXYZ")
         nt.links.new(t_coord.outputs["Object"], sep_xyz.inputs["Vector"])
 
@@ -700,31 +680,174 @@ def run_prep_local(work_dir: Path) -> None:
     else:
         base_color_socket = a_col.outputs["Color"]
 
-    # AO raytraced real en Cycles + micro-variación pictórica 3D
+    # AO raytraced real en Cycles (inter-objetos activado)
     ao = nt.nodes.new("ShaderNodeAmbientOcclusion")
-    ao.samples = 12
+    ao.samples = 14
     ao.only_local = False
     ao.inputs["Distance"].default_value = 4.2
 
     ao_ramp = nt.nodes.new("ShaderNodeMapRange")
-    ao_ramp.inputs["From Min"].default_value = 0.15
+    ao_ramp.inputs["From Min"].default_value = 0.14
     ao_ramp.inputs["From Max"].default_value = 1.0
-    ao_ramp.inputs["To Min"].default_value = 0.68 if has_locked else (0.58 if has_nb else 0.44)
+    ao_ramp.inputs["To Min"].default_value = 0.68 if has_locked else (0.58 if has_nb else 0.46)
     ao_ramp.inputs["To Max"].default_value = 1.05
     nt.links.new(ao.outputs["AO"], ao_ramp.inputs["Value"])
 
-    noise = nt.nodes.new("ShaderNodeTexNoise")
-    noise.inputs["Scale"].default_value = 4.2
-    noise.inputs["Detail"].default_value = 8.0
-    noise.inputs["Roughness"].default_value = 0.62
-    nt.links.new(t_coord.outputs["Object"], noise.inputs["Vector"])
+    # --- Micro-detalle procedural 3D de alta frecuencia por clase semántica (DetailMask RGBA) ---
+    # 1. R: Follaje (Voronoi células de hojas + Noise nítido)
+    vor_fol = nt.nodes.new("ShaderNodeTexVoronoi")
+    vor_fol.inputs["Scale"].default_value = 9.5
+    vor_fol.inputs["Randomness"].default_value = 0.85
+    nt.links.new(t_coord.outputs["Object"], vor_fol.inputs["Vector"])
 
-    n_map = nt.nodes.new("ShaderNodeMapRange")
-    n_map.inputs["From Min"].default_value = 0.2
-    n_map.inputs["From Max"].default_value = 0.8
-    n_map.inputs["To Min"].default_value = 0.94 if (has_locked or has_nb) else 0.88
-    n_map.inputs["To Max"].default_value = 1.06 if (has_locked or has_nb) else 1.12
-    nt.links.new(noise.outputs["Fac"], n_map.inputs["Value"])
+    n_fol = nt.nodes.new("ShaderNodeTexNoise")
+    n_fol.inputs["Scale"].default_value = 6.5
+    n_fol.inputs["Detail"].default_value = 8.0
+    n_fol.inputs["Roughness"].default_value = 0.65
+    nt.links.new(t_coord.outputs["Object"], n_fol.inputs["Vector"])
+
+    mix_fol = nt.nodes.new("ShaderNodeMix")
+    mix_fol.data_type = "FLOAT"
+    mix_fol.inputs["Factor"].default_value = 0.45
+    nt.links.new(vor_fol.outputs["Distance"], mix_fol.inputs[2])
+    nt.links.new(n_fol.outputs["Fac"], mix_fol.inputs[3])
+
+    # 2. G: Madera / Corteza anisotrópica (Wave Z estirado + Noise fino)
+    map_wood = nt.nodes.new("ShaderNodeMapping")
+    map_wood.inputs["Scale"].default_value = (2.4, 2.4, 0.55)
+    nt.links.new(t_coord.outputs["Object"], map_wood.inputs["Vector"])
+
+    wave_wood = nt.nodes.new("ShaderNodeTexWave")
+    wave_wood.wave_type = "BANDS"
+    wave_wood.bands_direction = "Z"
+    wave_wood.inputs["Scale"].default_value = 5.5
+    wave_wood.inputs["Distortion"].default_value = 5.2
+    wave_wood.inputs["Detail"].default_value = 6.0
+    nt.links.new(map_wood.outputs["Vector"], wave_wood.inputs["Vector"])
+
+    n_wood = nt.nodes.new("ShaderNodeTexNoise")
+    n_wood.inputs["Scale"].default_value = 12.0
+    n_wood.inputs["Detail"].default_value = 8.0
+    n_wood.inputs["Roughness"].default_value = 0.68
+    nt.links.new(map_wood.outputs["Vector"], n_wood.inputs["Vector"])
+
+    mix_wood = nt.nodes.new("ShaderNodeMix")
+    mix_wood.data_type = "FLOAT"
+    mix_wood.inputs["Factor"].default_value = 0.38
+    nt.links.new(wave_wood.outputs["Factor"], mix_wood.inputs[2])
+    nt.links.new(n_wood.outputs["Fac"], mix_wood.inputs[3])
+
+    # 3. B: Paja / Espigas de trigo (Wave fino en Z + Voronoi granos)
+    map_straw = nt.nodes.new("ShaderNodeMapping")
+    map_straw.inputs["Scale"].default_value = (1.9, 1.9, 0.65)
+    nt.links.new(t_coord.outputs["Object"], map_straw.inputs["Vector"])
+
+    wave_straw = nt.nodes.new("ShaderNodeTexWave")
+    wave_straw.wave_type = "BANDS"
+    wave_straw.bands_direction = "Z"
+    wave_straw.inputs["Scale"].default_value = 13.5
+    wave_straw.inputs["Distortion"].default_value = 2.6
+    wave_straw.inputs["Detail"].default_value = 4.5
+    nt.links.new(map_straw.outputs["Vector"], wave_straw.inputs["Vector"])
+
+    vor_straw = nt.nodes.new("ShaderNodeTexVoronoi")
+    vor_straw.inputs["Scale"].default_value = 16.0
+    vor_straw.inputs["Randomness"].default_value = 0.78
+    nt.links.new(map_straw.outputs["Vector"], vor_straw.inputs["Vector"])
+
+    mix_straw = nt.nodes.new("ShaderNodeMix")
+    mix_straw.data_type = "FLOAT"
+    mix_straw.inputs["Factor"].default_value = 0.40
+    nt.links.new(wave_straw.outputs["Factor"], mix_straw.inputs[2])
+    nt.links.new(vor_straw.outputs["Distance"], mix_straw.inputs[3])
+
+    # 4. A: Roca / Hierro forjado (Voronoi mineral + Noise alta frecuencia)
+    vor_stone = nt.nodes.new("ShaderNodeTexVoronoi")
+    vor_stone.inputs["Scale"].default_value = 10.5
+    vor_stone.inputs["Randomness"].default_value = 0.90
+    nt.links.new(t_coord.outputs["Object"], vor_stone.inputs["Vector"])
+
+    n_stone = nt.nodes.new("ShaderNodeTexNoise")
+    n_stone.inputs["Scale"].default_value = 16.0
+    n_stone.inputs["Detail"].default_value = 10.0
+    n_stone.inputs["Roughness"].default_value = 0.72
+    nt.links.new(t_coord.outputs["Object"], n_stone.inputs["Vector"])
+
+    mix_stone = nt.nodes.new("ShaderNodeMix")
+    mix_stone.data_type = "FLOAT"
+    mix_stone.inputs["Factor"].default_value = 0.48
+    nt.links.new(vor_stone.outputs["Distance"], mix_stone.inputs[2])
+    nt.links.new(n_stone.outputs["Fac"], mix_stone.inputs[3])
+
+    # Base suave para terreno (no ensucia el 4K planar)
+    noise_base = nt.nodes.new("ShaderNodeTexNoise")
+    noise_base.inputs["Scale"].default_value = 9.0
+    noise_base.inputs["Detail"].default_value = 8.0
+    noise_base.inputs["Roughness"].default_value = 0.65
+    nt.links.new(t_coord.outputs["Object"], noise_base.inputs["Vector"])
+
+    # Combinar peso ponderado de DetailMask R, G, B, A
+    def _weighted_scalar(mask_sock, tex_sock):
+        m = nt.nodes.new("ShaderNodeMath")
+        m.operation = "MULTIPLY"
+        nt.links.new(mask_sock, m.inputs[0])
+        nt.links.new(tex_sock, m.inputs[1])
+        return m.outputs["Value"]
+
+    def _add_scalars(s_a, s_b):
+        a = nt.nodes.new("ShaderNodeMath")
+        a.operation = "ADD"
+        nt.links.new(s_a, a.inputs[0])
+        nt.links.new(s_b, a.inputs[1])
+        return a.outputs["Value"]
+
+    w_sum = _add_scalars(
+        _add_scalars(sep_det.outputs["Red"], sep_det.outputs["Green"]),
+        _add_scalars(sep_det.outputs["Blue"], a_det.outputs["Alpha"]),
+    )
+    w_clamp = nt.nodes.new("ShaderNodeClamp")
+    nt.links.new(w_sum, w_clamp.inputs["Value"])
+
+    det_val_sum = _add_scalars(
+        _add_scalars(
+            _weighted_scalar(sep_det.outputs["Red"], mix_fol.outputs[0]),
+            _weighted_scalar(sep_det.outputs["Green"], mix_wood.outputs[0]),
+        ),
+        _add_scalars(
+            _weighted_scalar(sep_det.outputs["Blue"], mix_straw.outputs[0]),
+            _weighted_scalar(a_det.outputs["Alpha"], mix_stone.outputs[0]),
+        ),
+    )
+
+    det_norm = nt.nodes.new("ShaderNodeMath")
+    det_norm.operation = "DIVIDE"
+    nt.links.new(det_val_sum, det_norm.inputs[0])
+    det_max = nt.nodes.new("ShaderNodeMath")
+    det_max.operation = "MAXIMUM"
+    nt.links.new(w_clamp.outputs["Result"], det_max.inputs[0])
+    det_max.inputs[1].default_value = 0.001
+    nt.links.new(det_max.outputs["Value"], det_norm.inputs[1])
+
+    # Factor albedo: terreno [0.94..1.06] vs props/trigo [0.68..1.26]
+    n_map_terr = nt.nodes.new("ShaderNodeMapRange")
+    n_map_terr.inputs["From Min"].default_value = 0.22
+    n_map_terr.inputs["From Max"].default_value = 0.78
+    n_map_terr.inputs["To Min"].default_value = 0.94 if (has_locked or has_nb) else 0.88
+    n_map_terr.inputs["To Max"].default_value = 1.06 if (has_locked or has_nb) else 1.12
+    nt.links.new(noise_base.outputs["Fac"], n_map_terr.inputs["Value"])
+
+    n_map_det = nt.nodes.new("ShaderNodeMapRange")
+    n_map_det.inputs["From Min"].default_value = 0.16
+    n_map_det.inputs["From Max"].default_value = 0.84
+    n_map_det.inputs["To Min"].default_value = 0.68
+    n_map_det.inputs["To Max"].default_value = 1.26
+    nt.links.new(det_norm.outputs["Value"], n_map_det.inputs["Value"])
+
+    n_gain_mix = nt.nodes.new("ShaderNodeMix")
+    n_gain_mix.data_type = "FLOAT"
+    nt.links.new(w_clamp.outputs["Result"], n_gain_mix.inputs["Factor"])
+    nt.links.new(n_map_terr.outputs["Result"], n_gain_mix.inputs[2])
+    nt.links.new(n_map_det.outputs["Result"], n_gain_mix.inputs[3])
 
     mul_ao = nt.nodes.new("ShaderNodeMix")
     mul_ao.data_type = "RGBA"
@@ -738,7 +861,22 @@ def run_prep_local(work_dir: Path) -> None:
     mul_n.blend_type = "MULTIPLY"
     mul_n.inputs["Factor"].default_value = 1.0
     nt.links.new(mul_ao.outputs[2], mul_n.inputs[6])
-    nt.links.new(n_map.outputs["Result"], mul_n.inputs[7])
+    nt.links.new(n_gain_mix.outputs[0], mul_n.inputs[7])
+
+    # Modulación de Roughness para romper brillos planos en madera/follaje/paja
+    rough_var = nt.nodes.new("ShaderNodeMapRange")
+    rough_var.inputs["From Min"].default_value = 0.15
+    rough_var.inputs["From Max"].default_value = 0.85
+    rough_var.inputs["To Min"].default_value = -0.10
+    rough_var.inputs["To Max"].default_value = 0.10
+    nt.links.new(det_norm.outputs["Value"], rough_var.inputs["Value"])
+
+    rough_w = _weighted_scalar(w_clamp.outputs["Result"], rough_var.outputs["Result"])
+    rough_sum = _add_scalars(sep.outputs["Red"], rough_w)
+    rough_clamp = nt.nodes.new("ShaderNodeClamp")
+    rough_clamp.inputs["Min"].default_value = 0.08
+    rough_clamp.inputs["Max"].default_value = 0.98
+    nt.links.new(rough_sum, rough_clamp.inputs["Value"])
 
     # Nodo Emission auxiliar etiquetado para conmutación directa durante el bake GPU
     emit = nt.nodes.new("ShaderNodeEmission")
@@ -747,30 +885,30 @@ def run_prep_local(work_dir: Path) -> None:
 
     nt.links.new(mul_n.outputs[2], bsdf.inputs["Base Color"])
     nt.links.new(mul_n.outputs[2], emit.inputs["Color"])
-    nt.links.new(sep.outputs["Red"], bsdf.inputs["Roughness"])
+    nt.links.new(rough_clamp.outputs["Result"], bsdf.inputs["Roughness"])
     if "Metallic" in bsdf.inputs:
         nt.links.new(sep.outputs["Green"], bsdf.inputs["Metallic"])
 
-    # Micro-bump fino procedural + micro-relieve 4K bloqueado al clay multiplicado por BumpWeight (MatSpec.Blue)
-    noise_b = nt.nodes.new("ShaderNodeTexNoise")
-    noise_b.inputs["Scale"].default_value = 14.0 if (has_locked or has_nb) else 11.5
-    noise_b.inputs["Detail"].default_value = 10.0
-    noise_b.inputs["Roughness"].default_value = 0.65
-    nt.links.new(t_coord.outputs["Object"], noise_b.inputs["Vector"])
+    # Micro-bump combinado: relieve 4K terreno + ruido base + detalle procedural 3D clase
+    det_h_mix = nt.nodes.new("ShaderNodeMix")
+    det_h_mix.data_type = "FLOAT"
+    nt.links.new(w_clamp.outputs["Result"], det_h_mix.inputs["Factor"])
+    nt.links.new(noise_base.outputs["Fac"], det_h_mix.inputs[2])
+    nt.links.new(det_norm.outputs["Value"], det_h_mix.inputs[3])
 
     bump_w = nt.nodes.new("ShaderNodeMath")
     bump_w.operation = "MULTIPLY"
     nt.links.new(sep.outputs["Blue"], bump_w.inputs[0])
-    bump_w.inputs[1].default_value = 0.30 if has_locked else (0.28 if has_nb else 0.24)
+    bump_w.inputs[1].default_value = 0.30 if has_locked else (0.36 if not is_terrain else 0.28)
 
     bump = nt.nodes.new("ShaderNodeBump")
-    bump.inputs["Distance"].default_value = 0.16 if (has_locked or has_nb) else 0.14
+    bump.inputs["Distance"].default_value = 0.18 if (not is_terrain or has_locked) else 0.15
     nt.links.new(bump_w.outputs["Value"], bump.inputs["Strength"])
     if t_bump_img is not None:
         bump_mix = nt.nodes.new("ShaderNodeMix")
         bump_mix.data_type = "FLOAT"
         nt.links.new(a_spec.outputs["Alpha"], bump_mix.inputs["Factor"])
-        nt.links.new(noise_b.outputs["Fac"], bump_mix.inputs[2])
+        nt.links.new(det_h_mix.outputs[0], bump_mix.inputs[2])
         nt.links.new(t_bump_img.outputs["Color"], bump_mix.inputs[3])
         nt.links.new(bump_mix.outputs[0], bump.inputs["Height"])
     elif has_nb:
@@ -779,74 +917,159 @@ def run_prep_local(work_dir: Path) -> None:
         bump_mix = nt.nodes.new("ShaderNodeMix")
         bump_mix.data_type = "FLOAT"
         bump_mix.inputs["Factor"].default_value = 0.45
-        nt.links.new(noise_b.outputs["Fac"], bump_mix.inputs[2])
+        nt.links.new(det_h_mix.outputs[0], bump_mix.inputs[2])
         nt.links.new(rgb2bw.outputs["Val"], bump_mix.inputs[3])
         nt.links.new(bump_mix.outputs[0], bump.inputs["Height"])
     else:
-        nt.links.new(noise_b.outputs["Fac"], bump.inputs["Height"])
+        nt.links.new(det_h_mix.outputs[0], bump.inputs["Height"])
     nt.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
 
     # Nodo ORM (R=AO, G=Roughness, B=Metallic) preparado para horneado limpio
     comb_orm = nt.nodes.new("ShaderNodeCombineColor")
     comb_orm.name = "CombineORM"
     nt.links.new(ao.outputs["AO"], comb_orm.inputs["Red"])
-    nt.links.new(sep.outputs["Red"], comb_orm.inputs["Green"])
+    nt.links.new(rough_clamp.outputs["Result"], comb_orm.inputs["Green"])
     nt.links.new(sep.outputs["Green"], comb_orm.inputs["Blue"])
 
-    me.materials.append(m_org)
+    return m_org
 
-    # Desplegar UV sobre Catan_Campo (100% orgánico, zócalo en objeto separado)
-    t_uv = time.time()
-    print("[PBR PrepLocal] Desplegando Smart UV Project sobre Catan_Campo (zócalo aislado)...", flush=True)
-    bpy.ops.object.mode_set(mode="EDIT")
-    bpy.ops.mesh.select_all(action="SELECT")
-    bpy.ops.mesh.select_mode(type="FACE")
-    bpy.ops.uv.smart_project(angle_limit=math.radians(66.0), island_margin=0.0012, area_weight=1.0, correct_aspect=True)
-    bpy.ops.object.mode_set(mode="OBJECT")
-    print(f"[PBR PrepLocal] UVs aisladas listas en {time.time() - t_uv:.1f}s.", flush=True)
+
+def run_prep_local(work_dir: Path, multi_atlas: bool = False) -> None:
+    import bpy
+
+    sys.path.insert(0, str(REPO_ROOT / "tools" / "blender"))
+    import catan_hero360_bake as cb
+
+    t0 = time.time()
+    print(f"[PBR 1/3 PrepLocal] Cargando malla semántica y campos (multi_atlas={multi_atlas})...", flush=True)
+    mdata = np.load(str(work_dir / "clay_master_mesh.npz"))
+    V = mdata["vertices"].astype(np.float64)
+    F = mdata["faces"].astype(np.int32)
+    face_slot = mdata["face_slot"].astype(np.int32)
+
+    f_npz = np.load(str(work_dir / "campo_semantic_fields.npz"))
+    fields = {k: f_npz[k] for k in f_npz.files}
+
+    loop_col, loop_spec, loop_det = compute_semantic_corner_attributes(V, F, face_slot, fields)
+    col_f = loop_col.reshape(len(F), 3, 4)
+    spec_f = loop_spec.reshape(len(F), 3, 4)
+    det_f = loop_det.reshape(len(F), 3, 4)
+    print(f"[PBR PrepLocal] Atributos CORNER calculados en {time.time() - t0:.1f}s (tris={len(F):,}).", flush=True)
+
+    plinth_p = cb.build_plinth_texture(work_dir, res=1024)
+
+    def _extract_submesh(mask_f: np.ndarray):
+        sub_f = F[mask_f]
+        u_v, inv = np.unique(sub_f.ravel(), return_inverse=True)
+        return V[u_v], inv.reshape(-1, 3)
+
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    sc = bpy.context.scene
+    sc.render.engine = "CYCLES"
+
+    # Objeto 0: Catan_Campo_Plinth (malla ligera ~9.6k Δ con UV XY plana)
+    pl_mask = face_slot == 0
+    V_pl, F_pl = _extract_submesh(pl_mask)
+    me_pl = bpy.data.meshes.new("Catan_Campo_Plinth_Mesh")
+    me_pl.from_pydata(V_pl.tolist(), [], F_pl.tolist())
+    uv_pl_lay = me_pl.uv_layers.new(name="UVMap")
+    uv_pl_lay.active = True
+    uv_pl_lay.active_render = True
+    n_lpl = len(me_pl.loops)
+    lvi_pl = np.empty(n_lpl, dtype=np.int32)
+    me_pl.loops.foreach_get("vertex_index", lvi_pl)
+    vpl_pts = V_pl[lvi_pl]
+    uv_pl_arr = np.column_stack([
+        np.clip((vpl_pts[:, 0] + R) / (2.0 * R), 0.0, 1.0),
+        np.clip((vpl_pts[:, 1] + R) / (2.0 * R), 0.0, 1.0),
+    ]).astype(np.float32)
+    uv_pl_lay.data.foreach_set("uv", uv_pl_arr.ravel())
+    me_pl.update()
+
+    m_pl = bpy.data.materials.new("Plinth_Gunmetal")
+    m_pl.use_nodes = True
+    nt_p = m_pl.node_tree
+    bsdf_p = next(n for n in nt_p.nodes if n.type == "BSDF_PRINCIPLED")
+    bsdf_p.inputs["Roughness"].default_value = 0.44
+    if "Metallic" in bsdf_p.inputs:
+        bsdf_p.inputs["Metallic"].default_value = 0.22
+    t_pl = nt_p.nodes.new("ShaderNodeTexImage")
+    im_pl = bpy.data.images.load(str(plinth_p), check_existing=False)
+    im_pl.colorspace_settings.name = "sRGB"
+    im_pl.pack()
+    t_pl.image = im_pl
+    nt_p.links.new(t_pl.outputs["Color"], bsdf_p.inputs["Base Color"])
+    me_pl.materials.append(m_pl)
+
+    pl_obj = bpy.data.objects.new("Catan_Campo_Plinth", me_pl)
+    sc.collection.objects.link(pl_obj)
+
+    def _create_organic_object(obj_name: str, mask_f: np.ndarray, mat_name: str, is_terrain: bool, uv_mode: str):
+        V_sub, F_sub = _extract_submesh(mask_f)
+        me = bpy.data.meshes.new(f"{obj_name}_Mesh")
+        me.from_pydata(V_sub.tolist(), [], F_sub.tolist())
+        me.polygons.foreach_set("use_smooth", [True] * len(F_sub))
+
+        a_c = me.color_attributes.new(name="Col", type="FLOAT_COLOR", domain="CORNER")
+        a_c.data.foreach_set("color", col_f[mask_f].reshape(-1, 4).ravel())
+        a_s = me.color_attributes.new(name="MatSpec", type="FLOAT_COLOR", domain="CORNER")
+        a_s.data.foreach_set("color", spec_f[mask_f].reshape(-1, 4).ravel())
+        a_d = me.color_attributes.new(name="DetailMask", type="FLOAT_COLOR", domain="CORNER")
+        a_d.data.foreach_set("color", det_f[mask_f].reshape(-1, 4).ravel())
+
+        uv_lay = me.uv_layers.new(name="UVMap")
+        uv_lay.active = True
+        uv_lay.active_render = True
+        if uv_mode == "planar":
+            n_l = len(me.loops)
+            lvi = np.empty(n_l, dtype=np.int32)
+            me.loops.foreach_get("vertex_index", lvi)
+            pts = V_sub[lvi]
+            uv_arr = np.column_stack([
+                np.clip((pts[:, 0] + 53.6) / 107.2, 0.002, 0.998),
+                np.clip((pts[:, 1] + 53.6) / 107.2, 0.002, 0.998),
+            ]).astype(np.float32)
+            uv_lay.data.foreach_set("uv", uv_arr.ravel())
+        me.update()
+
+        obj = bpy.data.objects.new(obj_name, me)
+        sc.collection.objects.link(obj)
+        mat = _build_bake_material(mat_name, work_dir, is_terrain=is_terrain)
+        me.materials.append(mat)
+
+        if uv_mode == "smart":
+            t_uv = time.time()
+            bpy.ops.object.select_all(action="DESELECT")
+            obj.select_set(True)
+            bpy.context.view_layer.objects.active = obj
+            bpy.ops.object.mode_set(mode="EDIT")
+            bpy.ops.mesh.select_all(action="SELECT")
+            bpy.ops.mesh.select_mode(type="FACE")
+            bpy.ops.uv.smart_project(angle_limit=math.radians(89.0), island_margin=0.0, area_weight=1.0, correct_aspect=True, scale_to_bounds=False)
+            bpy.ops.uv.select_all(action="SELECT")
+            bpy.ops.uv.pack_islands(shape_method="CONCAVE", margin_method="FRACTION", margin=0.0004, rotate=True)
+            bpy.ops.object.mode_set(mode="OBJECT")
+            print(f"[PBR PrepLocal] {obj_name} ({len(F_sub):,} Δ) Smart89+ConcavePack en {time.time() - t_uv:.1f}s.", flush=True)
+        else:
+            print(f"[PBR PrepLocal] {obj_name} ({len(F_sub):,} Δ) Planar XY UV listo.", flush=True)
+        return obj
+
+    if multi_atlas:
+        _create_organic_object("Catan_Campo_Terrain", face_slot == 1, "Bake_Terrain", is_terrain=True, uv_mode="planar")
+        _create_organic_object("Catan_Campo_Props", face_slot >= 3, "Bake_Props", is_terrain=False, uv_mode="smart")
+        _create_organic_object("Catan_Campo_Wheat", face_slot == 2, "Bake_Wheat", is_terrain=False, uv_mode="smart")
+    else:
+        _create_organic_object("Catan_Campo", face_slot >= 1, "Organic_Campo_Bake", is_terrain=True, uv_mode="smart")
 
     blend_out = work_dir / "campo_gpu_bake.blend"
     bpy.ops.wm.save_as_mainfile(filepath=str(blend_out), compress=True)
     print(f"[PBR PrepLocal Done] {blend_out} ({blend_out.stat().st_size / (1024*1024):.1f} MB) en {time.time() - t0:.1f}s.", flush=True)
 
 
-def run_gpu_bake_only(work_dir: Path, device_pref: str = "gpu", alb_res: int = 8192, orm_res: int = 4096) -> None:
+def _bake_single_object(sc, obj, alb_res: int, orm_res: int, alb_path: Path, orm_path: Path, nrm_path: Path, free_terrain_imgs: bool = False) -> None:
     import gc
     import bpy
-    import mathutils
 
-    sys.path.insert(0, str(REPO_ROOT / "tools" / "blender"))
-    import macro_bake_helpers as mbh
-
-    t0 = time.time()
-    blend_in = work_dir / "campo_gpu_bake.blend"
-    bpy.ops.wm.open_mainfile(filepath=str(blend_in))
-    mbh.relink_blend_images([work_dir])
-
-    sc = bpy.context.scene
-    dev_used = mbh.configure_cycles_device(sc, device_pref=device_pref)
-    if device_pref == "gpu" and not dev_used.startswith("GPU"):
-        raise RuntimeError(f"Se exigió GPU OPTIX/CUDA pero se detectó {dev_used}")
-
-    # Autodetectar RAM del host Colab (T4 Standard tiene 12.7 GB -> limitar mapa temporal a 4K exacto WebGL para evitar OOM)
-    eff_alb_res = int(alb_res)
-    try:
-        mem_info = Path("/proc/meminfo").read_text(encoding="utf-8", errors="ignore")
-        for ln in mem_info.splitlines():
-            if ln.startswith("MemTotal:"):
-                kb = int(ln.split()[1])
-                ram_gb = kb / (1024.0 * 1024.0)
-                if ram_gb < 18.0 and eff_alb_res > 4096:
-                    print(f"  [GpuBake] Host RAM={ram_gb:.1f} GB (<18 GB): adaptando alb_res {eff_alb_res}->4096 (resolución WebGL completa sin OOM).", flush=True)
-                    eff_alb_res = 4096
-                break
-    except Exception:
-        pass
-
-    plinth_obj = bpy.data.objects.get("Catan_Campo_Plinth")
-    if plinth_obj is not None:
-        plinth_obj.hide_render = True
-    obj = bpy.data.objects["Catan_Campo"]
     bpy.ops.object.select_all(action="DESELECT")
     obj.select_set(True)
     bpy.context.view_layer.objects.active = obj
@@ -861,7 +1084,7 @@ def run_gpu_bake_only(work_dir: Path, device_pref: str = "gpu", alb_res: int = 8
 
     tb = nt.nodes.new("ShaderNodeTexImage")
     nt.nodes.active = tb
-    sc.render.bake.margin = 6
+    sc.render.bake.margin = 3
     sc.render.bake.use_clear = True
 
     def _bake_img(name: str, res: int, colorspace: str, bake_type: str, samples: int, out_path: Path):
@@ -882,40 +1105,110 @@ def run_gpu_bake_only(work_dir: Path, device_pref: str = "gpu", alb_res: int = 8
         gc.collect()
         print(f"  [GpuBake] {out_path.name} ({res}x{res}, {bake_type}) en {time.time() - t_b:.1f}s", flush=True)
 
-    # 1. Albedo (EMIT de Col/4K + CyclesAO * MicroNoise)
+    # 1. Albedo
     nt.links.new(mul_n, emit.inputs["Color"])
     nt.links.new(emit.outputs["Emission"], out_node.inputs["Surface"])
-    _bake_img("BakedAlbedo", eff_alb_res, "sRGB", "EMIT", 6, work_dir / "baked_albedo.png")
+    _bake_img(f"BakedAlbedo_{obj.name}", alb_res, "sRGB", "EMIT", 6, alb_path)
 
-    # 2. ORM 4K (R=AO, G=Roughness, B=Metallic)
+    # 2. ORM
     nt.links.new(comb_orm.outputs["Color"], emit.inputs["Color"])
-    _bake_img("BakedORM", min(orm_res, eff_alb_res), "Non-Color", "EMIT", 6, work_dir / "baked_orm.png")
+    _bake_img(f"BakedORM_{obj.name}", min(orm_res, alb_res), "Non-Color", "EMIT", 6, orm_path)
 
     # Liberar atributo Col + albedo 4K antes de Normal para bajar el pico de RAM
     col_attr = obj.data.color_attributes.get("Col")
     if col_attr is not None:
         obj.data.color_attributes.remove(col_attr)
-    for im_old in list(bpy.data.images):
-        if "terrain_albedo" in im_old.name or "nb_ortho" in im_old.name:
-            bpy.data.images.remove(im_old)
+    if free_terrain_imgs:
+        for im_old in list(bpy.data.images):
+            if "terrain_albedo" in im_old.name or "nb_ortho" in im_old.name:
+                bpy.data.images.remove(im_old)
     gc.collect()
 
     # 3. Normal tangente
     nt.links.new(bsdf.outputs["BSDF"], out_node.inputs["Surface"])
-    _bake_img("BakedNormal", eff_alb_res, "Non-Color", "NORMAL", 2, work_dir / "baked_normal.png")
+    _bake_img(f"BakedNormal_{obj.name}", alb_res, "Non-Color", "NORMAL", 2, nrm_path)
 
-    # Liberar texturas fuente 4K antes de cargar mapas 8K para renders de auditoría (ahorra RAM en T4)
     for attr in list(obj.data.color_attributes):
         obj.data.color_attributes.remove(attr)
-    for im_old in list(bpy.data.images):
-        if "terrain_" in im_old.name or "nb_ortho" in im_old.name:
-            bpy.data.images.remove(im_old)
+    if free_terrain_imgs:
+        for im_old in list(bpy.data.images):
+            if "terrain_" in im_old.name or "nb_ortho" in im_old.name:
+                bpy.data.images.remove(im_old)
     gc.collect()
-    if plinth_obj is not None:
-        plinth_obj.hide_render = False
 
-    # Asignar texturas horneadas finales y renderizar 6 vistas PBR + ortho + macro árboles/props en GPU OPTIX
-    _setup_final_materials(obj, work_dir, pack_images=False)
+
+def run_gpu_bake_only(work_dir: Path, device_pref: str = "gpu", alb_res: int = 8192, orm_res: int = 4096) -> None:
+    import gc
+    import bpy
+    import mathutils
+
+    sys.path.insert(0, str(REPO_ROOT / "tools" / "blender"))
+    import macro_bake_helpers as mbh
+
+    t0 = time.time()
+    blend_in = work_dir / "campo_gpu_bake.blend"
+    bpy.ops.wm.open_mainfile(filepath=str(blend_in))
+    mbh.relink_blend_images([work_dir])
+
+    sc = bpy.context.scene
+    dev_used = mbh.configure_cycles_device(sc, device_pref=device_pref)
+    if device_pref == "gpu" and not dev_used.startswith("GPU"):
+        raise RuntimeError(f"Se exigió GPU OPTIX/CUDA pero se detectó {dev_used}")
+
+    is_multi = "Catan_Campo_Terrain" in bpy.data.objects
+    eff_alb_res = min(int(alb_res), 4096) if is_multi else int(alb_res)
+    eff_orm_res = min(int(orm_res), 2048) if is_multi else int(orm_res)
+
+    try:
+        mem_info = Path("/proc/meminfo").read_text(encoding="utf-8", errors="ignore")
+        for ln in mem_info.splitlines():
+            if ln.startswith("MemTotal:"):
+                kb = int(ln.split()[1])
+                ram_gb = kb / (1024.0 * 1024.0)
+                if ram_gb < 18.0 and eff_alb_res > 4096:
+                    print(f"  [GpuBake] Host RAM={ram_gb:.1f} GB (<18 GB): adaptando alb_res {eff_alb_res}->4096.", flush=True)
+                    eff_alb_res = 4096
+                break
+    except Exception:
+        pass
+
+    plinth_obj = bpy.data.objects.get("Catan_Campo_Plinth")
+    if plinth_obj is not None:
+        plinth_obj.hide_render = True
+
+    if is_multi:
+        atlas_specs = [
+            ("Catan_Campo_Terrain", "terrain", "Catan_Campo_Terrain_PBR", 0.92, True),
+            ("Catan_Campo_Props", "props", "Catan_Campo_Props_PBR", 0.90, False),
+            ("Catan_Campo_Wheat", "wheat", "Catan_Campo_Wheat_PBR", 0.85, False),
+        ]
+        for obj_name, prefix, _, _, free_t in atlas_specs:
+            obj = bpy.data.objects[obj_name]
+            _bake_single_object(
+                sc, obj, eff_alb_res, eff_orm_res,
+                work_dir / f"baked_{prefix}_albedo.png",
+                work_dir / f"baked_{prefix}_orm.png",
+                work_dir / f"baked_{prefix}_normal.png",
+                free_terrain_imgs=free_t,
+            )
+        if plinth_obj is not None:
+            plinth_obj.hide_render = False
+        for obj_name, prefix, mat_name, nrm_s, _ in atlas_specs:
+            _setup_atlas_pbr_material(bpy.data.objects[obj_name], work_dir, f"baked_{prefix}_", mat_name, pack_images=False, nrm_strength=nrm_s)
+    else:
+        obj = bpy.data.objects["Catan_Campo"]
+        _bake_single_object(
+            sc, obj, eff_alb_res, eff_orm_res,
+            work_dir / "baked_albedo.png",
+            work_dir / "baked_orm.png",
+            work_dir / "baked_normal.png",
+            free_terrain_imgs=True,
+        )
+        if plinth_obj is not None:
+            plinth_obj.hide_render = False
+        _setup_final_materials(obj, work_dir, pack_images=False)
+
+    gc.collect()
     _build_lighting_and_cameras(sc, res_px=1024)
 
     sc.cycles.samples = 32
@@ -967,7 +1260,7 @@ def run_gpu_bake_only(work_dir: Path, device_pref: str = "gpu", alb_res: int = 8
     sc.render.filepath = str(work_dir / "pbr_props_closeup.png")
     bpy.ops.render.render(write_still=True)
 
-    print(f"[GpuBakeOnly Done] 8K Maps + 9 PBR Renders en {time.time() - t0:.1f}s.", flush=True)
+    print(f"[GpuBakeOnly Done] Maps ({eff_alb_res}px/{eff_orm_res}px, multi={is_multi}) + 9 PBR Renders en {time.time() - t0:.1f}s.", flush=True)
 
 
 def run_finalize_local(work_dir: Path, glb_name: str = "tile_pbr_v05.glb") -> None:
@@ -977,20 +1270,29 @@ def run_finalize_local(work_dir: Path, glb_name: str = "tile_pbr_v05.glb") -> No
     try:
         _assemble_pbr_mosaic(work_dir)
     except ImportError:
-        pass  # Blender Python no incluye PIL; se compone con Python del sistema
+        pass
 
     bpy.ops.wm.open_mainfile(filepath=str(work_dir / "campo_gpu_bake.blend"))
-    obj = bpy.data.objects["Catan_Campo"]
     bpy.ops.object.select_all(action="DESELECT")
-    obj.select_set(True)
-    bpy.context.view_layer.objects.active = obj
 
-    for attr in list(obj.data.color_attributes):
-        obj.data.color_attributes.remove(attr)
+    if "Catan_Campo_Terrain" in bpy.data.objects:
+        for obj_name, prefix, mat_name, nrm_s in [
+            ("Catan_Campo_Terrain", "terrain", "Catan_Campo_Terrain_PBR", 0.92),
+            ("Catan_Campo_Props", "props", "Catan_Campo_Props_PBR", 0.90),
+            ("Catan_Campo_Wheat", "wheat", "Catan_Campo_Wheat_PBR", 0.85),
+        ]:
+            o = bpy.data.objects[obj_name]
+            for attr in list(o.data.color_attributes):
+                o.data.color_attributes.remove(attr)
+            _setup_atlas_pbr_material(o, work_dir, f"baked_{prefix}_", mat_name, pack_images=True, nrm_strength=nrm_s)
+            o.select_set(True)
+    else:
+        obj = bpy.data.objects["Catan_Campo"]
+        for attr in list(obj.data.color_attributes):
+            obj.data.color_attributes.remove(attr)
+        _setup_final_materials(obj, work_dir, pack_images=True)
+        obj.select_set(True)
 
-    _setup_final_materials(obj, work_dir, pack_images=True)
-    bpy.ops.object.select_all(action="DESELECT")
-    obj.select_set(True)
     pl_obj = bpy.data.objects.get("Catan_Campo_Plinth")
     if pl_obj is not None:
         pl_obj.select_set(True)
@@ -1008,18 +1310,19 @@ def run_finalize_local(work_dir: Path, glb_name: str = "tile_pbr_v05.glb") -> No
 
 def main() -> None:
     argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else sys.argv[1:]
-    p = argparse.ArgumentParser(description="Horneado PBR 8K Campo (Zero-Idle GPU)")
+    p = argparse.ArgumentParser(description="Horneado PBR Campo Multi-Atlas (Zero-Idle GPU)")
     p.add_argument("--work-dir", default=str(DEFAULT_WORK_DIR))
     p.add_argument("--stage", choices=["prep-local", "gpu-bake-only", "finalize-local"], required=True)
     p.add_argument("--device", default="gpu")
     p.add_argument("--alb-res", type=int, default=8192)
     p.add_argument("--orm-res", type=int, default=4096)
     p.add_argument("--glb-name", default="tile_pbr_v05.glb")
+    p.add_argument("--multi-atlas", action="store_true")
     args = p.parse_args(argv)
 
     work_dir = Path(args.work_dir).resolve()
     if args.stage == "prep-local":
-        run_prep_local(work_dir)
+        run_prep_local(work_dir, multi_atlas=args.multi_atlas)
     elif args.stage == "gpu-bake-only":
         run_gpu_bake_only(work_dir, device_pref=args.device, alb_res=args.alb_res, orm_res=args.orm_res)
     else:

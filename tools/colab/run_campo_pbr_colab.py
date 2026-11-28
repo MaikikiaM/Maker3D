@@ -73,6 +73,9 @@ try:
     out_results = []
     files_to_pack = [
         "baked_albedo.png", "baked_normal.png", "baked_orm.png",
+        "baked_terrain_albedo.png", "baked_terrain_normal.png", "baked_terrain_orm.png",
+        "baked_props_albedo.png", "baked_props_normal.png", "baked_props_orm.png",
+        "baked_wheat_albedo.png", "baked_wheat_normal.png", "baked_wheat_orm.png",
         "audit_ortho_pbr.png", "pbr_trees_closeup.png", "pbr_props_closeup.png",
         "pbr_views/pbr_000.png", "pbr_views/pbr_060.png", "pbr_views/pbr_120.png",
         "pbr_views/pbr_180.png", "pbr_views/pbr_240.png", "pbr_views/pbr_300.png",
@@ -136,6 +139,7 @@ def main() -> None:
     p.add_argument("--glb-names", nargs="+", help="Nombres GLB de salida paralelos a --work-dirs")
     p.add_argument("--prep-only", action="store_true")
     p.add_argument("--skip-prep", action="store_true")
+    p.add_argument("--multi-atlas", action="store_true", help="Separa Terreno/Props/Trigo en 3 atlas 4K con micro-shaders Cycles por texel")
     args = p.parse_args()
 
     work_dirs = [Path(w).resolve() for w in (args.work_dirs or [args.work_dir])]
@@ -159,7 +163,7 @@ def main() -> None:
                 blender_exe, "-b", "--python-exit-code", "1",
                 "--python", str(REPO_ROOT / "tools/blender/campo_pbr_bake.py"),
                 "--", "--work-dir", str(wd), "--stage", "prep-local",
-            ]
+            ] + (["--multi-atlas"] if args.multi_atlas else [])
             res = subprocess_mod.run(cmd_prep, cwd=str(REPO_ROOT), text=True, encoding="utf-8", errors="replace")
             if res.returncode != 0:
                 raise RuntimeError(f"prep-local falló en {wd} (rc={res.returncode})")
