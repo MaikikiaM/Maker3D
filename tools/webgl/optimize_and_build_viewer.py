@@ -145,6 +145,28 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       <button class="ctrl-btn" data-cam="bottom">Inferior / Imán</button>
     </div>
 
+    <div class="sec-title">Simulador Ficha Catán (Arrastrable)</div>
+    <div class="btn-grid">
+      <button class="ctrl-btn" id="token-toggle">Mostrar Ficha</button>
+      <button class="ctrl-btn" id="token-center">Centrar (0, 0)</button>
+    </div>
+    <div class="btn-grid-3" style="margin-top:6px;">
+      <button class="ctrl-btn" data-tokd="24">Ø24 Est.</button>
+      <button class="ctrl-btn active" data-tokd="26">Ø26 CAD</button>
+      <button class="ctrl-btn" data-tokd="34">Ø34 Prop.</button>
+    </div>
+    <div class="slider-box">
+      <div class="slider-head"><span>Diámetro ficha</span><strong id="tok-d-val">26.0 mm</strong></div>
+      <input type="range" id="tok-d-slider" min="18" max="42" step="0.5" value="26" />
+      <div class="slider-head" style="margin-top:4px;"><span>Posición X / Y</span><strong id="tok-xy-val">0.0, 18.0 mm</strong></div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+        <input type="range" id="tok-x-slider" min="-50" max="50" step="0.5" value="0" />
+        <input type="range" id="tok-z-slider" min="-50" max="50" step="0.5" value="18" />
+      </div>
+      <div class="slider-head" style="margin-top:4px;"><span>Altura extra (+Z)</span><strong id="tok-h-val">+0.2 mm</strong></div>
+      <input type="range" id="tok-h-slider" min="-6" max="30" step="0.5" value="0.2" />
+    </div>
+
     <div class="sec-title">Telemetría GLB</div>
     <div class="specs-grid">
       <div class="spec-item"><span>Triángulos</span><strong id="stat-tris">—</strong></div>
@@ -388,6 +410,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
           camera.updateProjectionMatrix();
           applyAtmo("alpine");
           setCameraPreset("iso");
+          initCatanToken(size, scaleFactor);
 
           window.__MAKER3D_VIEWER__.loaded = true;
           window.__MAKER3D_VIEWER__.triangles = Math.round(tris);
@@ -399,6 +422,241 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         reportErr(err);
       }
     }
+
+    // --- Simulador de Ficha Numérica Catán arrastrable sobre relieve ---
+    const tokenGroup = new THREE.Group();
+    scene.add(tokenGroup);
+    let tokenHeightGrid = null;
+    const TOK_GRID_N = 128;
+    let tokGridMinX = -64, tokGridMaxX = 64, tokGridMinZ = -64, tokGridMaxZ = 64, tokBaseY = 0;
+    let tokUnitPerMm = 1.0;
+    const tokState = {
+      visible: /bioma|cat[aá]n/i.test(document.title),
+      diameterMm: 26.0,
+      xMm: 0.0,
+      zMm: 18.0,
+      hOffsetMm: 0.2,
+      dragging: false,
+    };
+
+    function _makeTokenFaceTexture() {
+      const c = document.createElement("canvas");
+      c.width = 512; c.height = 512;
+      const g = c.getContext("2d");
+      g.fillStyle = "#f2e5c6";
+      g.fillRect(0, 0, 512, 512);
+      const rg = g.createRadialGradient(256, 256, 30, 256, 256, 250);
+      rg.addColorStop(0, "rgba(255,252,240,0.95)");
+      rg.addColorStop(0.84, "rgba(232,213,170,0.92)");
+      rg.addColorStop(1, "rgba(180,148,96,0.95)");
+      g.fillStyle = rg;
+      g.fillRect(0, 0, 512, 512);
+      g.strokeStyle = "#8c6239";
+      g.lineWidth = 14;
+      g.beginPath(); g.arc(256, 256, 236, 0, Math.PI * 2); g.stroke();
+      g.strokeStyle = "rgba(140,98,57,0.35)";
+      g.lineWidth = 4;
+      g.beginPath(); g.arc(256, 256, 210, 0, Math.PI * 2); g.stroke();
+      g.fillStyle = "#c81e1e";
+      g.font = "bold 235px Georgia, serif";
+      g.textAlign = "center";
+      g.textBaseline = "middle";
+      g.fillText("8", 256, 224);
+      for (let i = -2; i <= 2; i++) {
+        g.beginPath();
+        g.arc(256 + i * 28, 372, 9.5, 0, Math.PI * 2);
+        g.fill();
+      }
+      const tex = new THREE.CanvasTexture(c);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.anisotropy = 8;
+      return tex;
+    }
+
+    const tokFaceTex = _makeTokenFaceTexture();
+    const tokSideMat = new THREE.MeshStandardMaterial({ color: 0xc29b61, roughness: 0.58, metalness: 0.04 });
+    const tokTopMat = new THREE.MeshStandardMaterial({ map: tokFaceTex, roughness: 0.50, metalness: 0.02 });
+    const tokDiscMesh = new THREE.Mesh(
+      new THREE.CylinderGeometry(13, 13, 2.2, 64, 1),
+      [tokSideMat, tokTopMat, tokSideMat]
+    );
+    tokDiscMesh.castShadow = true;
+    tokDiscMesh.receiveShadow = true;
+    const tokRingMesh = new THREE.Mesh(
+      new THREE.RingGeometry(13.2, 14.0, 64),
+      new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.85, side: THREE.DoubleSide })
+    );
+    tokRingMesh.rotation.x = -Math.PI * 0.5;
+    tokRingMesh.position.y = -1.05;
+    tokenGroup.add(tokDiscMesh, tokRingMesh);
+
+    function _buildHeightGrid() {
+      const N = TOK_GRID_N;
+      tokenHeightGrid = new Float32Array(N * N);
+      tokenHeightGrid.fill(modelBox.min.y);
+      tokGridMinX = modelBox.min.x; tokGridMaxX = modelBox.max.x;
+      tokGridMinZ = modelBox.min.z; tokGridMaxZ = modelBox.max.z;
+      tokBaseY = modelBox.min.y;
+      const invSpanX = (N - 1) / Math.max(tokGridMaxX - tokGridMinX, 1e-6);
+      const invSpanZ = (N - 1) / Math.max(tokGridMaxZ - tokGridMinZ, 1e-6);
+      const vTmp = new THREE.Vector3();
+      rootGroup.traverse((obj) => {
+        if (!obj.isMesh || !obj.geometry || !obj.geometry.attributes.position) return;
+        obj.updateWorldMatrix(true, false);
+        const pos = obj.geometry.attributes.position;
+        const m = obj.matrixWorld;
+        const stride = pos.count > 1200000 ? 2 : 1;
+        for (let i = 0; i < pos.count; i += stride) {
+          vTmp.fromBufferAttribute(pos, i).applyMatrix4(m);
+          const gx = Math.max(0, Math.min(N - 1, Math.round((vTmp.x - tokGridMinX) * invSpanX)));
+          const gz = Math.max(0, Math.min(N - 1, Math.round((vTmp.z - tokGridMinZ) * invSpanZ)));
+          const idx = gz * N + gx;
+          if (vTmp.y > tokenHeightGrid[idx]) tokenHeightGrid[idx] = vTmp.y;
+        }
+      });
+    }
+
+    function _sampleFootprintMaxY(cx, cz, radiusScene) {
+      if (!tokenHeightGrid) return tokBaseY;
+      const N = TOK_GRID_N;
+      const spanX = Math.max(tokGridMaxX - tokGridMinX, 1e-6);
+      const spanZ = Math.max(tokGridMaxZ - tokGridMinZ, 1e-6);
+      const gMinX = Math.max(0, Math.floor(((cx - radiusScene) - tokGridMinX) / spanX * (N - 1)));
+      const gMaxX = Math.min(N - 1, Math.ceil(((cx + radiusScene) - tokGridMinX) / spanX * (N - 1)));
+      const gMinZ = Math.max(0, Math.floor(((cz - radiusScene) - tokGridMinZ) / spanZ * (N - 1)));
+      const gMaxZ = Math.min(N - 1, Math.ceil(((cz + radiusScene) - tokGridMinZ) / spanZ * (N - 1)));
+      const r2 = radiusScene * radiusScene;
+      let maxY = tokBaseY;
+      for (let gz = gMinZ; gz <= gMaxZ; gz++) {
+        const wz = tokGridMinZ + (gz / (N - 1)) * spanZ;
+        const dz = wz - cz;
+        for (let gx = gMinX; gx <= gMaxX; gx++) {
+          const wx = tokGridMinX + (gx / (N - 1)) * spanX;
+          const dx = wx - cx;
+          if (dx * dx + dz * dz <= r2) {
+            const h = tokenHeightGrid[gz * N + gx];
+            if (h > maxY) maxY = h;
+          }
+        }
+      }
+      return maxY;
+    }
+
+    function updateTokenTransform() {
+      if (!rootGroup) return;
+      tokenGroup.visible = tokState.visible;
+      const rScene = (tokState.diameterMm * 0.5) * tokUnitPerMm;
+      const sx = rScene / 13.0;
+      tokDiscMesh.scale.set(sx, tokUnitPerMm, sx);
+      tokRingMesh.scale.set(sx, sx, 1);
+      const cx = modelCenter.x + tokState.xMm * tokUnitPerMm;
+      const cz = modelCenter.z + tokState.zMm * tokUnitPerMm;
+      const supportY = _sampleFootprintMaxY(cx, cz, rScene * 0.92);
+      const halfH = 1.1 * tokUnitPerMm;
+      tokenGroup.position.set(cx, supportY + halfH + tokState.hOffsetMm * tokUnitPerMm, cz);
+
+      const tBtn = document.getElementById("token-toggle");
+      if (tBtn) {
+        tBtn.textContent = tokState.visible ? "Ocultar Ficha" : "Mostrar Ficha";
+        tBtn.classList.toggle("active", tokState.visible);
+      }
+      const dEl = document.getElementById("tok-d-val");
+      if (dEl) dEl.textContent = `${tokState.diameterMm.toFixed(1)} mm`;
+      const xyEl = document.getElementById("tok-xy-val");
+      if (xyEl) xyEl.textContent = `${tokState.xMm.toFixed(1)}, ${tokState.zMm.toFixed(1)} mm`;
+      const hEl = document.getElementById("tok-h-val");
+      if (hEl) hEl.textContent = `${tokState.hOffsetMm >= 0 ? "+" : ""}${tokState.hOffsetMm.toFixed(1)} mm`;
+      document.getElementById("tok-d-slider").value = tokState.diameterMm;
+      document.getElementById("tok-x-slider").value = tokState.xMm;
+      document.getElementById("tok-z-slider").value = tokState.zMm;
+      document.getElementById("tok-h-slider").value = tokState.hOffsetMm;
+      document.querySelectorAll("[data-tokd]").forEach((b) => {
+        b.classList.toggle("active", Math.abs(parseFloat(b.dataset.tokd) - tokState.diameterMm) < 0.25);
+      });
+    }
+
+    function initCatanToken(size, scaleFactor) {
+      tokUnitPerMm = 1.0 / scaleFactor;
+      _buildHeightGrid();
+      updateTokenTransform();
+    }
+
+    const tokRay = new THREE.Raycaster();
+    const tokNdc = new THREE.Vector2();
+    const tokDragPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+    const tokHitPt = new THREE.Vector3();
+    function _setNdc(ev) {
+      const rect = renderer.domElement.getBoundingClientRect();
+      tokNdc.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+      tokNdc.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+    }
+    renderer.domElement.addEventListener("pointerdown", (ev) => {
+      if (!tokState.visible || !rootGroup) return;
+      _setNdc(ev);
+      tokRay.setFromCamera(tokNdc, camera);
+      if (tokRay.intersectObject(tokenGroup, true).length > 0) {
+        tokState.dragging = true;
+        controls.enabled = false;
+        tokDragPlane.set(new THREE.Vector3(0, 1, 0), -tokenGroup.position.y);
+        renderer.domElement.style.cursor = "grabbing";
+        ev.stopPropagation();
+      }
+    }, true);
+    window.addEventListener("pointermove", (ev) => {
+      if (!tokState.visible || !rootGroup) return;
+      _setNdc(ev);
+      tokRay.setFromCamera(tokNdc, camera);
+      if (tokState.dragging) {
+        if (tokRay.ray.intersectPlane(tokDragPlane, tokHitPt)) {
+          tokState.xMm = Math.max(-50, Math.min(50, (tokHitPt.x - modelCenter.x) / tokUnitPerMm));
+          tokState.zMm = Math.max(-50, Math.min(50, (tokHitPt.z - modelCenter.z) / tokUnitPerMm));
+          updateTokenTransform();
+        }
+      } else {
+        renderer.domElement.style.cursor = tokRay.intersectObject(tokenGroup, true).length > 0 ? "grab" : "";
+      }
+    });
+    window.addEventListener("pointerup", () => {
+      if (tokState.dragging) {
+        tokState.dragging = false;
+        controls.enabled = true;
+        renderer.domElement.style.cursor = "";
+      }
+    });
+
+    document.getElementById("token-toggle").addEventListener("click", () => {
+      tokState.visible = !tokState.visible;
+      updateTokenTransform();
+    });
+    document.getElementById("token-center").addEventListener("click", () => {
+      tokState.visible = true; tokState.xMm = 0; tokState.zMm = 0;
+      updateTokenTransform();
+    });
+    document.querySelectorAll("[data-tokd]").forEach((b) => {
+      b.addEventListener("click", () => {
+        tokState.visible = true;
+        tokState.diameterMm = parseFloat(b.dataset.tokd);
+        updateTokenTransform();
+      });
+    });
+    document.getElementById("tok-d-slider").addEventListener("input", (e) => {
+      tokState.visible = true; tokState.diameterMm = parseFloat(e.target.value); updateTokenTransform();
+    });
+    document.getElementById("tok-x-slider").addEventListener("input", (e) => {
+      tokState.visible = true; tokState.xMm = parseFloat(e.target.value); updateTokenTransform();
+    });
+    document.getElementById("tok-z-slider").addEventListener("input", (e) => {
+      tokState.visible = true; tokState.zMm = parseFloat(e.target.value); updateTokenTransform();
+    });
+    document.getElementById("tok-h-slider").addEventListener("input", (e) => {
+      tokState.visible = true; tokState.hOffsetMm = parseFloat(e.target.value); updateTokenTransform();
+    });
+    window.__MAKER3D_VIEWER__.token = {
+      state: tokState,
+      setVisible: (v) => { tokState.visible = !!v; updateTokenTransform(); },
+      setDiameter: (d) => { tokState.diameterMm = Number(d); updateTokenTransform(); },
+      setPos: (x, z, h = tokState.hOffsetMm) => { tokState.xMm = Number(x); tokState.zMm = Number(z); tokState.hOffsetMm = Number(h); updateTokenTransform(); },
+    };
 
     document.querySelectorAll("[data-mode]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -569,10 +827,40 @@ def build_viewer_html(
     return stats
 
 
+def refresh_viewer_html_template(html_path: Path) -> Dict[str, float | str]:
+    """Actualiza la interfaz/JS del visor HTML preservando intactos los chunks GLB embebidos."""
+    import re
+    raw_txt = html_path.read_text(encoding="utf-8")
+    head = raw_txt[:16384]
+    m_title = re.search(r"<h1>(.*?)</h1>", head, re.S)
+    m_sub = re.search(r'<p id="sub-info">Compresión (.*?) · ([0-9.]+) KB → ([0-9.]+) KB \(([0-9.]+)% ahorro\)</p>', head)
+    c_start = raw_txt.find('<script type="application/octet-stream" class="glb-chunk"')
+    if c_start < 0:
+        c_start = raw_txt.find('<script class="glb-chunk"')
+    c_end = raw_txt.find("<script type=\"module\">", c_start)
+    assert m_title and m_sub and c_start > 0 and c_end > c_start, f"No se pudieron extraer metadatos/chunks de {html_path}"
+    chunks_block = raw_txt[c_start:c_end].rstrip()
+    comp_lbl, raw_kb, opt_kb, ratio = m_sub.groups()
+    rendered = (
+        HTML_TEMPLATE
+        .replace("__TITLE__", m_title.group(1))
+        .replace("__COMPRESS_LABEL__", comp_lbl)
+        .replace("__RAW_KB__", raw_kb)
+        .replace("__OPT_KB__", opt_kb)
+        .replace("__RATIO__", ratio)
+        .replace("__GLB_CHUNKS__", chunks_block)
+    )
+    html_mb = round(len(rendered.encode("utf-8")) / (1024.0 * 1024.0), 3)
+    rendered = rendered.replace("__HTML_MB__", f"{html_mb:.2f}")
+    html_path.write_text(rendered, encoding="utf-8")
+    return {"html_path": str(html_path), "html_mb": round(html_path.stat().st_size / (1024.0 * 1024.0), 3)}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Optimizador Meshopt+WebP y generador de Visor HTML Maker3D 2.0")
-    parser.add_argument("--input", required=True, help="Archivo .glb de entrada")
-    parser.add_argument("--out-html", required=True, help="Ruta HTML de salida")
+    parser.add_argument("--input", help="Archivo .glb de entrada")
+    parser.add_argument("--out-html", help="Ruta HTML de salida")
+    parser.add_argument("--refresh-html", nargs="+", help="Actualizar plantilla HTML preservando chunks GLB existentes")
     parser.add_argument("--title", default="Maker3D 2.0 — Visor WebGL PBR")
     parser.add_argument("--compress", choices=["meshopt", "draco", "none"], default="meshopt")
     parser.add_argument("--texture-format", choices=["webp", "ktx2", "avif"], default="webp")
@@ -581,6 +869,13 @@ def main() -> None:
     parser.add_argument("--no-simplify", action="store_true", help="Desactivar simplificación de malla en optimize")
     parser.add_argument("--save-opt-glb", default=None, help="Opcional: guardar GLB optimizado en disco")
     args = parser.parse_args()
+
+    if args.refresh_html:
+        out = [refresh_viewer_html_template(Path(p)) for p in args.refresh_html]
+        print(json.dumps(out, indent=2, ensure_ascii=False))
+        return
+    if not args.input or not args.out_html:
+        parser.error("--input y --out-html son obligatorios salvo con --refresh-html")
 
     stats = build_viewer_html(
         in_glb=Path(args.input),

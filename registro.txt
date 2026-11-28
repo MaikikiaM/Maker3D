@@ -1644,3 +1644,15 @@ SESIÓN: 28/11/2026 - BIOMA MONTAÑA v08-PBR (MULTI-ATLAS 3x4K REAL MICRO-TEXEL 
 - Resultados verificados:
   * Horneado `NVIDIA L4 OPTIX` en Colab (`356.7 s` Blender / `448.2 s` GPU, `DeleteRuntime` inmediato antes de descargar) -> `tile_pbr_v08.glb` (`467.51 MB`) y **`612,029` tonos RGB únicos** (`summits`: `10,686,622 px` [`63.7%`], `242,926` RGB; `cliffs`: `10,945,193 px` [`65.2%`], `526,725` RGB; `valley`: `7,075,453 px` [`42.2%`], `472,081` RGB).
   * Inspección visual limpia de `pbr_peaks_closeup.png`, `pbr_valley_closeup.png`, `audit_ortho_pbr.png` y `audit_6views_pbr.png` (cero costuras) y verificación WebGL sin errores en Chromium headless.
+
+SESIÓN: 28/11/2026 - SIMULADOR INTERACTIVO DE FICHA NUMÉRICA CATÁN EN VISORES WEBGL
+- Prompts literales del usuario:
+  * [28/11/2026 19:12]: "Podrias simular un disco del tamaño del numero del catan normal que se pueda mover para mirar tamaños?"
+- Decisiones técnicas:
+  * Se integró el **Simulador Ficha Catán (Arrastrable)** en la plantilla de [optimize_and_build_viewer.py](file:///c:/Users/migue/Antigravity/Maker3D/tools/webgl/optimize_and_build_viewer.py) (disco "8" de textura procedural con 5 pips rojos y espesor `2.2 mm`, más halo cian de huella):
+    - Presets directos **`Ø 24 mm`** (`Est.`, catán clásico de cartón), **`Ø 26 mm`** (`CAD`, cota de repisa del diseño Maker3D) y **`Ø 34 mm`** (`Prop.`, escalado `1.39×` proporcional al hexágono de `128 mm`), más slider fino `18..42 mm`.
+    - Arrastrable en tiempo real directamente con ratón/táctil sobre el disco (`Pointer Raycast`) o con sliders `X / Y` (`-50..+50 mm`) y `Altura extra (+Z)` (`-6..+30 mm`), apoyándose automáticamente sobre la cota máxima del relieve mediante una rejilla precalculada `128×128` sin latencia incluso en mallas de `6.15M Δ`.
+    - Activo por defecto en visores Catán/Bioma y conmutable al vuelo (`Mostrar / Ocultar Ficha` + `Centrar (0, 0)`).
+  * Se añadió `--refresh-html` en `optimize_and_build_viewer.py` para regenerar los visores preservando los chunks GLB comprimidos en `< 1 s`, aplicándolo sobre `Visores-HTML/catan-bioma-campo-v12-pbr.html` (`55.388 MB`) y `Visores-HTML/catan-bioma-montana-v08-pbr.html` (`106.332 MB`) y sus copias en `versiones/`.
+- Resultados verificados:
+  * QA en Chromium headless (`http://127.0.0.1:8806`) sobre ambos visores (`montana-v08-pbr` y `campo-v12-pbr`): `0` errores de consola/página/WebGL, presets `24/26/34 mm`, ocultar/mostrar y arrastre directo sobre el lienzo WebGL verificados (`-12.0, 22.0 mm -> 6.7, 22.8 mm` en Montaña y `0.0, 18.0 mm -> 17.6, 20.7 mm` en Campo).
