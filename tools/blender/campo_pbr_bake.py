@@ -828,6 +828,21 @@ def run_gpu_bake_only(work_dir: Path, device_pref: str = "gpu", alb_res: int = 8
     if device_pref == "gpu" and not dev_used.startswith("GPU"):
         raise RuntimeError(f"Se exigió GPU OPTIX/CUDA pero se detectó {dev_used}")
 
+    # Autodetectar RAM del host Colab (T4 Standard tiene 12.7 GB -> limitar mapa temporal a 4K exacto WebGL para evitar OOM)
+    eff_alb_res = int(alb_res)
+    try:
+        mem_info = Path("/proc/meminfo").read_text(encoding="utf-8", errors="ignore")
+        for ln in mem_info.splitlines():
+            if ln.startswith("MemTotal:"):
+                kb = int(ln.split()[1])
+                ram_gb = kb / (1024.0 * 1024.0)
+                if ram_gb < 18.0 and eff_alb_res > 4096:
+                    print(f"  [GpuBake] Host RAM={ram_gb:.1f} GB (<18 GB): adaptando alb_res {eff_alb_res}->4096 (resolución WebGL completa sin OOM).", flush=True)
+                    eff_alb_res = 4096
+                break
+    except Exception:
+        pass
+
     plinth_obj = bpy.data.objects.get("Catan_Campo_Plinth")
     if plinth_obj is not None:
         plinth_obj.hide_render = True
@@ -867,18 +882,27 @@ def run_gpu_bake_only(work_dir: Path, device_pref: str = "gpu", alb_res: int = 8
         gc.collect()
         print(f"  [GpuBake] {out_path.name} ({res}x{res}, {bake_type}) en {time.time() - t_b:.1f}s", flush=True)
 
-    # 1. Albedo 8K (EMIT de Col/4K + CyclesAO * MicroNoise)
+    # 1. Albedo (EMIT de Col/4K + CyclesAO * MicroNoise)
     nt.links.new(mul_n, emit.inputs["Color"])
     nt.links.new(emit.outputs["Emission"], out_node.inputs["Surface"])
-    _bake_img("BakedAlbedo", alb_res, "sRGB", "EMIT", 6, work_dir / "baked_albedo.png")
+    _bake_img("BakedAlbedo", eff_alb_res, "sRGB", "EMIT", 6, work_dir / "baked_albedo.png")
 
     # 2. ORM 4K (R=AO, G=Roughness, B=Metallic)
     nt.links.new(comb_orm.outputs["Color"], emit.inputs["Color"])
-    _bake_img("BakedORM", orm_res, "Non-Color", "EMIT", 6, work_dir / "baked_orm.png")
+    _bake_img("BakedORM", min(orm_res, eff_alb_res), "Non-Color", "EMIT", 6, work_dir / "baked_orm.png")
 
-    # 3. Normal tangente 8K
+    # Liberar atributo Col + albedo 4K antes de Normal para bajar el pico de RAM
+    col_attr = obj.data.color_attributes.get("Col")
+    if col_attr is not None:
+        obj.data.color_attributes.remove(col_attr)
+    for im_old in list(bpy.data.images):
+        if "terrain_albedo" in im_old.name or "nb_ortho" in im_old.name:
+            bpy.data.images.remove(im_old)
+    gc.collect()
+
+    # 3. Normal tangente
     nt.links.new(bsdf.outputs["BSDF"], out_node.inputs["Surface"])
-    _bake_img("BakedNormal", alb_res, "Non-Color", "NORMAL", 2, work_dir / "baked_normal.png")
+    _bake_img("BakedNormal", eff_alb_res, "Non-Color", "NORMAL", 2, work_dir / "baked_normal.png")
 
     # Liberar texturas fuente 4K antes de cargar mapas 8K para renders de auditoría (ahorra RAM en T4)
     for attr in list(obj.data.color_attributes):

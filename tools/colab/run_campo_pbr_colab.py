@@ -195,13 +195,19 @@ def main() -> None:
         specs = cr.list_runtime_specs(creds, proj)
         candidates = cr.rank_gpu_specs(specs, accel_req="auto", prefer_highmem=True)
         rt = None
-        for spec_key in candidates:
-            try:
-                print(f"[Fase 3] Provisionando GPU Colab: {spec_key}...", flush=True)
-                rt = cr.create_runtime(creds, proj, spec_key)
+        for attempt in range(2):
+            for spec_key in candidates:
+                try:
+                    print(f"[Fase 3] Provisionando GPU Colab (intento {attempt + 1}/2): {spec_key}...", flush=True)
+                    rt = cr.create_runtime(creds, proj, spec_key)
+                    break
+                except Exception as exc:
+                    print(f"  Sin disponibilidad {spec_key.get('accelerator')}: {exc}", flush=True)
+            if rt is not None:
                 break
-            except Exception as exc:
-                print(f"  Sin disponibilidad {spec_key.get('accelerator')}: {exc}", flush=True)
+            if attempt < 1:
+                print("[Fase 3] Esperando 15s antes de reintentar Colab...", flush=True)
+                time.sleep(15)
         if rt is None:
             raise RuntimeError("No se pudo provisionar ninguna GPU Colab.")
         rt_name = rt["name"]

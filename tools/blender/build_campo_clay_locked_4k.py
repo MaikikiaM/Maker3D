@@ -171,10 +171,10 @@ def generate_clay_locked_4k(work_dir: Path, res: int = 4096, seed: int = 409) ->
     )
 
     # Mezcla exacta usando las mismas máscaras del clay (`0.000 mm` de desfase)
-    # En parcelas de trigo en pie (`standing_m > 0`), pintar lecho dorado cálido bajo las matas 3D (sin franjas de tierra oscura)
+    # En parcelas de trigo en pie (`standing_m > 0`), pintar lecho dorado cálido bajo las matas 3D (creando profundidad natural entre manojos)
     if np.any(standing_m > 0.05):
-        thatch_lo = np.array([0.54, 0.37, 0.13], dtype=np.float32)
-        thatch_hi = np.array([0.82, 0.62, 0.24], dtype=np.float32)
+        thatch_lo = np.array([0.46, 0.31, 0.11], dtype=np.float32)
+        thatch_hi = np.array([0.74, 0.54, 0.19], dtype=np.float32)
         thatch_t = np.clip(0.42 + 0.38 * stalk_fibers + 0.18 * n_grain + 0.08 * n_macro, 0.0, 1.0)[..., None]
         standing_bed_rgb = thatch_lo[None, None, :] * (1.0 - thatch_t) + thatch_hi[None, None, :] * thatch_t
         wheat_rgb = wheat_rgb * (1.0 - standing_m[..., None]) + standing_bed_rgb * standing_m[..., None]

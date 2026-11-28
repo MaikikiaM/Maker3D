@@ -1604,3 +1604,14 @@ SESIÓN: 28/11/2026 - BIOMA CAMPO v10-PBR 8K (HÍBRIDO TRIGO EN PIE + SURCOS ARA
 - Resultados verificados:
   * Auditoría `mesh_and_print_audit.py --nozzle-mm 0.2 --catan-check`: `3,885,390 Δ`, `watertight=True`, `euler_number=2`, `degenerate_faces=0`, `repaired=False`, `overhang_gt_deg_pct=0.412%`, `thin_wall_lt_2nozzle_pct=0.0%`, `6/6` pads a `25.0 mm`, hueco de imán a `5.2 mm`.
   * Bake 8K en Colab `NVIDIA L4 OPTIX` (`330.0 s` Blender / `402.9 s` sesión GPU) con `DeleteRuntime` previo a descarga; `tile_pbr_v10.glb` (`188.35 MB`) e inspección visual limpia de `audit_6views_clay.png`, `audit_6views_pbr.png`, `audit_ortho_pbr.png` y `pbr_props_closeup.png`.
+
+SESIÓN: 28/11/2026 - BIOMA CAMPO v11-PBR 8K (ALTA DENSIDAD EN PARCELAS SIN ARAR)
+- Prompts literales del usuario:
+  * [28/11/2026 13:45]: "Hace falta mas densidad en donde no estan harados aun"
+- Decisiones técnicas:
+  * Se rediseñó `build_standing_wheat_field` y `_make_standing_wheat_stalk` en `tools/blender/build_campo_clay.py` con muestreo denso acelerado por rejilla espacial (`min_sp = 0.59–0.68 mm`, cobertura hasta `w_val >= 0.30`), lecho dorado de rastrojo elevado (`1.32–1.90 mm`) y curvatura universal función exclusiva de la cota `z` sobre el suelo (`3,686` espigas aguzadas con grano en chevron, `12` elementos de borde filtrados, `0` cruces ni huecos de tierra).
+  * Se añadieron salvaguardas adaptativas de memoria en `tools/blender/campo_pbr_bake.py` (`8K` en `L4/A100/G4/T4-HIGHMEM` y fallback automático `4K` WebGL si solo hay `T4 SHAPE_STANDARD < 18 GB` + liberación progresiva de `Col`/albedo entre pases).
+  * Se compiló `Visores-HTML/catan-bioma-campo-v11-pbr.html` (`42.5 MiB`, `meshopt+webp 4K`, `82.82%` ahorro) como `Bioma 5M` y se archivó en `Tableros-Catan/losetas/campo/versiones/v11_pbr_hybrid_dense/` preservando `v01`–`v10`.
+- Resultados verificados:
+  * Auditoría `mesh_and_print_audit.py --nozzle-mm 0.2 --catan-check`: `3,873,538 Δ`, `watertight=True`, `euler_number=2`, `degenerate_faces=0`, `repaired=False`, `overhang_gt_deg_pct=0.345%`, `thin_wall_lt_2nozzle_pct=0.0%`, `6/6` pads a `25.0 mm`, hueco imán a `5.2 mm`.
+  * Bake 8K en Colab `Tesla T4 SHAPE_HIGHMEM OPTIX` (`351.0 s` Blender / `427.1 s` sesión GPU) con `DeleteRuntime` previo a descarga; `tile_pbr_v11.glb` (`185.51 MB`) e inspección visual limpia de `audit_6views_pbr.png`, `audit_ortho_pbr.png` y `pbr_props_closeup.png`.

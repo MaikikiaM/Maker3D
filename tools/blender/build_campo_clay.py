@@ -193,9 +193,9 @@ def _wheat_sculpt_field(
                 continue
             if wheat_style == "hybrid" and pid in STANDING_PARCELS_HYBRID:
                 thatch_bed = (
-                    1.15
-                    + 0.36 * np.clip(0.5 + 0.5 * fbm_tuft, 0.0, 1.0)
-                    + 0.16 * np.clip(0.5 + 0.5 * fbm_micro, 0.0, 1.0)
+                    1.32
+                    + 0.42 * np.clip(0.5 + 0.5 * fbm_tuft, 0.0, 1.0)
+                    + 0.18 * np.clip(0.5 + 0.5 * fbm_micro, 0.0, 1.0)
                 )
                 wheat_sculpt += m * thatch_bed
                 continue
@@ -1126,75 +1126,43 @@ def _make_standing_wheat_stalk(
     y: float,
     z_base: float,
     height: float,
-    lean_x: float,
-    lean_y: float,
+    wind_x: float,
+    wind_y: float,
     r_scale: float,
     ph: float,
     sem_map: Optional[Dict[int, int]] = None,
 ):
-    """Espiga individual estilizada en pie: base anclada, tallo curvo y espiga aguzada con granos marcados en chevron."""
-    n_rad = 12
-    n_len = 12
+    """Espiga individual de alta densidad (>= 0.41 mm y max_r <= 0.315 mm) con inclinación universal por cota para zero-cruces."""
+    n_rad = 9
+    n_len = 8
     th = np.linspace(0.0, 2.0 * math.pi, n_rad, endpoint=False)
     rings = np.zeros((n_len, n_rad, 3), dtype=np.float64)
-    z_bot = -0.75
+    z_bot = -1.35
     span = height - z_bot
     for iz, s in enumerate(np.linspace(0.0, 1.0, n_len)):
-        if s <= 0.25:
-            t_b = s / 0.25
-            r_base = (0.36 * (1.0 - t_b) + 0.27 * t_b) * r_scale
-        elif s <= 0.44:
-            t_m = (s - 0.25) / 0.19
-            r_base = (0.27 * (1.0 - t_m) + 0.36 * t_m) * r_scale
+        if s <= 0.38:
+            r_base = 0.225 * r_scale
+        elif s <= 0.56:
+            t_m = (s - 0.38) / 0.18
+            r_base = (0.225 * (1.0 - t_m) + 0.255 * t_m) * r_scale
         elif s <= 0.88:
-            t_e = (s - 0.44) / 0.44
-            r_base = (0.36 * (1.0 - t_e) + 0.20 * t_e) * r_scale
+            t_e = (s - 0.56) / 0.32
+            r_base = (0.255 * (1.0 - t_e) + 0.190 * t_e) * r_scale
         else:
             t_c = (s - 0.88) / 0.12
-            r_base = max(0.13, (0.20 * (1.0 - t_c) + 0.135 * t_c) * r_scale)
+            r_base = max(0.13, (0.190 * (1.0 - t_c) + 0.132 * t_c) * r_scale)
 
-        ear_w = max(0.0, min(1.0, (s - 0.32) / 0.15)) * (1.0 - max(0.0, (s - 0.90) / 0.10))
-        kernel = 1.0 + ear_w * (0.165 * np.cos(4.0 * th + 13.0 * s + ph) + 0.070 * np.cos(8.0 * th - 7.0 * s))
-        stalk_rib = 1.0 + (1.0 - ear_w) * 0.05 * np.cos(6.0 * th + ph)
-        rr = np.clip(r_base * kernel * stalk_rib, 0.13, 0.42)
+        ear_w = max(0.0, min(1.0, (s - 0.34) / 0.16)) * (1.0 - max(0.0, (s - 0.90) / 0.10))
+        kernel = 1.0 + ear_w * (0.145 * np.cos(4.0 * th + 13.0 * s + ph) + 0.055 * np.cos(8.0 * th - 7.0 * s))
+        rr = np.clip(r_base * kernel, 0.13, 0.285)
 
-        bend = (max(0.0, (s - 0.14) / 0.86)) ** 1.50
-        rings[iz, :, 0] = x + lean_x * bend + rr * np.cos(th)
-        rings[iz, :, 1] = y + lean_y * bend + rr * np.sin(th)
+        dz_above = max(0.0, z_bot + s * span)
+        # Curvatura función exclusiva de la altura sobre el suelo: vecinos de distinta altura jamás convergen ni cruzan
+        bend_mm = 0.13 * dz_above * (1.0 + 0.12 * dz_above)
+        rings[iz, :, 0] = x + wind_x * bend_mm + rr * np.cos(th)
+        rings[iz, :, 1] = y + wind_y * bend_mm + rr * np.sin(th)
         rings[iz, :, 2] = z_base + z_bot + s * span
 
-    return _tag_sem(_loft_closed_tube(rings), SEM_STANDING_WHEAT, sem_map)
-
-
-def _make_wheat_cushion_base(
-    x: float,
-    y: float,
-    z_base: float,
-    cushion_h: float,
-    r_bot: float,
-    r_top: float,
-    lean_x: float,
-    lean_y: float,
-    ph: float,
-    sem_map: Optional[Dict[int, int]] = None,
-):
-    """Cojín/mata base estriada de trigo que enlaza manojos vecinos sin dejar huecos de tierra ni voladizos."""
-    n_rad = 22
-    n_len = 7
-    th = np.linspace(0.0, 2.0 * math.pi, n_rad, endpoint=False)
-    rings = np.zeros((n_len, n_rad, 3), dtype=np.float64)
-    z_bot = -1.25
-    span = cushion_h - z_bot
-    for iz, s in enumerate(np.linspace(0.0, 1.0, n_len)):
-        r_m = r_bot * (1.0 - 0.55 * (s ** 1.15)) + r_top * (0.55 * (s ** 1.15))
-        if s > 0.55:
-            r_m = r_bot * 0.45 * (1.0 - (s - 0.55) / 0.45) + r_top * ((s - 0.55) / 0.45)
-        flute = 1.0 + 0.10 * np.cos(10.0 * th + 2.4 * s + ph) + 0.045 * np.sin(16.0 * th - 3.2 * s)
-        rr = r_m * flute
-        bend = max(0.0, (s - 0.30) / 0.70) * 0.35
-        rings[iz, :, 0] = x + lean_x * bend + rr * np.cos(th)
-        rings[iz, :, 1] = y + lean_y * bend + rr * np.sin(th)
-        rings[iz, :, 2] = z_base + z_bot + s * span
     return _tag_sem(_loft_closed_tube(rings), SEM_STANDING_WHEAT, sem_map)
 
 
@@ -1205,90 +1173,71 @@ def build_standing_wheat_field(
     seed: int = 911,
     sem_map: Optional[Dict[int, int]] = None,
 ) -> List:
-    """Puebla Parcelas 2 y 4 con manojos orgánicos aleatorios (sin rejilla) de espigas aguzadas abiertas en abanico al viento."""
+    """Puebla Parcelas 2 y 4 con ~3,700+ espigas densas disyuntas (min_sp >= 0.59 mm > 2*0.285 mm) sobre lecho de rastrojo alto."""
     rng = np.random.default_rng(seed)
     dem = fields["dem"]
     wm = fields["wheat_mask"]
     pid_arr = fields["parcel_id"]
     fbm = fields["fbm_fine"]
 
-    placed_bundles: List[Tuple[float, float]] = []
-    bundles: List = []
-    # Muestreo blue-noise orgánico (sin filas ni patrón geométrico visible desde planta)
-    for _ in range(9500):
-        cx = float(rng.uniform(-APOTHEM + 3.8, APOTHEM - 3.8))
-        cy = float(rng.uniform(-R + 4.2, 1.5))
+    # Grid espacial acelerado para comprobación O(1) de distancia mínima >= 0.59 mm
+    cell = 0.60
+    grid: Dict[Tuple[int, int], List[Tuple[float, float]]] = {}
+    stalks: List = []
+
+    for _ in range(95000):
+        cx = float(rng.uniform(-APOTHEM + 3.4, APOTHEM - 3.4))
+        cy = float(rng.uniform(-R + 3.6, 1.5))
         ix = max(0, min(pid_arr.shape[1] - 1, int(round((cx + R) / (2.0 * R) * (pid_arr.shape[1] - 1)))))
         iy = max(0, min(pid_arr.shape[0] - 1, int(round((cy + R) / (2.0 * R) * (pid_arr.shape[0] - 1)))))
         pid = int(pid_arr[iy, ix])
         if pid not in STANDING_PARCELS_HYBRID:
             continue
         w_val = _bilinear(wm, cx, cy)
-        if w_val < 0.44:
+        if w_val < 0.30:
             continue
-        if any(math.hypot(cx - bx, cy - by) < 1.88 for bx, by in bush_centers):
+        if any(math.hypot(cx - bx, cy - by) < 1.65 for bx, by in bush_centers):
             continue
-        if any(math.hypot(cx - stx, cy - sty) < 1.48 for stx, sty in stone_centers):
+        if any(math.hypot(cx - stx, cy - sty) < 1.32 for stx, sty in stone_centers):
             continue
-        min_sp = float(rng.uniform(1.48, 1.72))
-        if any(abs(cx - px) < 1.75 and abs(cy - py) < 1.75 and math.hypot(cx - px, cy - py) < min_sp for px, py in placed_bundles):
+
+        gx_c, gy_c = int(math.floor(cx / cell)), int(math.floor(cy / cell))
+        min_d = float(rng.uniform(0.59, 0.68))
+        too_close = False
+        for nx in (gx_c - 1, gx_c, gx_c + 1):
+            for ny in (gy_c - 1, gy_c, gy_c + 1):
+                for px, py in grid.get((nx, ny), ()):
+                    if math.hypot(cx - px, cy - py) < min_d:
+                        too_close = True
+                        break
+                if too_close:
+                    break
+            if too_close:
+                break
+        if too_close:
             continue
-        placed_bundles.append((cx, cy))
+
+        grid.setdefault((gx_c, gy_c), []).append((cx, cy))
 
         fbm_v = _bilinear(fbm, cx, cy)
-        wind_az = (math.radians(-34.0) if pid == 2 else math.radians(52.0)) + 0.42 * math.sin(cx / 11.5 + cy / 13.0)
+        wind_az = (math.radians(-34.0) if pid == 2 else math.radians(52.0)) + 0.36 * math.sin(cx / 11.5 + cy / 13.0)
+        wx_dir, wy_dir = math.cos(wind_az), math.sin(wind_az)
         cz = Z_BASE - 0.55 + _bilinear(dem, cx, cy)
-        h_wave = 1.90 + 0.72 * (0.5 + 0.5 * math.sin(cx / 7.2 - cy / 8.5 + 1.3 * fbm_v)) + float(rng.uniform(-0.22, 0.28))
-        h_scale = (0.50 + 0.50 * w_val)
-
-        lean_c_x = 0.24 * math.cos(wind_az)
-        lean_c_y = 0.24 * math.sin(wind_az)
-        ph0 = float(rng.uniform(0.0, 6.28))
-        parts_b = [
-            _make_wheat_cushion_base(
-                cx, cy, cz,
-                cushion_h=0.82 * h_scale,
-                r_bot=1.24 * (0.85 + 0.15 * w_val),
-                r_top=0.62,
-                lean_x=lean_c_x,
-                lean_y=lean_c_y,
-                ph=ph0,
+        # Oleaje orgánico de alturas por matas y brisa (1.35..2.55 mm por encima del lecho 1.3..1.8 mm -> 2.7..4.2 mm total)
+        clump_wave = 0.5 + 0.5 * math.sin(cx * 1.45 + 1.8 * fbm_v) * math.cos(cy * 1.45 - 1.5 * fbm_v)
+        h_stalk = (1.35 + 0.75 * clump_wave + 0.45 * (0.5 + 0.5 * math.sin(cx / 7.2 - cy / 8.5 + fbm_v))) * (0.45 + 0.55 * w_val)
+        stalks.append(
+            _make_standing_wheat_stalk(
+                cx, cy, cz, h_stalk, wx_dir, wy_dir,
+                r_scale=float(rng.uniform(0.92, 1.00)),
+                ph=float(rng.uniform(0.0, 6.28)),
                 sem_map=sem_map,
             )
-        ]
+        )
 
-        ang0 = float(rng.uniform(0.0, 2.0 * math.pi))
-        n_outer = 4
-        # 1 espiga central protagonista + 4 laterales inclinadas en abanico orgánico (sin aspecto de dedos paralelos)
-        ear_specs = [(0.0, 0.0, 1.05, 0.0)]
-        for k in range(n_outer):
-            ak = ang0 + k * (2.0 * math.pi / n_outer) + float(rng.uniform(-0.25, 0.25))
-            rk = float(rng.uniform(0.32, 0.44))
-            hm = float(rng.uniform(0.68, 0.92))
-            splay = float(rng.uniform(0.18, 0.30))
-            ear_specs.append((rk * math.cos(ak), rk * math.sin(ak), hm, ak if splay > 0 else 0.0))
-
-        for idx_e, (ox, oy, hm, ak) in enumerate(ear_specs):
-            sx, sy = cx + ox, cy + oy
-            sz = Z_BASE - 0.55 + _bilinear(dem, sx, sy)
-            eh = max(1.1, h_wave * h_scale * hm)
-            lm = 0.46 * (eh / 2.0)
-            splay_mag = 0.24 if idx_e > 0 else 0.0
-            lx = lm * math.cos(wind_az) + splay_mag * math.cos(ak)
-            ly = lm * math.sin(wind_az) + splay_mag * math.sin(ak)
-            parts_b.append(
-                _make_standing_wheat_stalk(
-                    sx, sy, sz + 0.12, eh, lx, ly,
-                    r_scale=float(rng.uniform(0.88, 1.00)),
-                    ph=float(rng.uniform(0.0, 6.28)),
-                    sem_map=sem_map,
-                )
-            )
-
-        bundles.append(mf.Manifold.batch_boolean(parts_b, mf.OpType.Add))
-
-    print(f"[CampoClay Hybrid] Matas orgánicas sin rejilla en Parcelas {STANDING_PARCELS_HYBRID}: {len(bundles)} manojos (~{len(bundles) * 5} espigas).", flush=True)
-    return bundles
+    patches = [mf.Manifold.compose(stalks[k : k + 256]) for k in range(0, len(stalks), 256)]
+    print(f"[CampoClay Hybrid] Espigas ultra-densas en Parcelas {STANDING_PARCELS_HYBRID}: {len(stalks)} tallos en {len(patches)} bloques disyuntos.", flush=True)
+    return patches
 
 
 def build_agricultural_props_manifold(
@@ -1480,14 +1429,14 @@ def run_build_geometry(base_stl: Path, out_dir: Path, n_seg: int = 760, res_dem:
             mid = len(items) // 2
             base_mf_cur = _safe_add_group(base_mf_cur, items[:mid])
             return _safe_add_group(base_mf_cur, items[mid:])
-        # Si es un único paquete multi-componente (compose de tallos), descomponer por tallo antes de descartar
+        # Si es un parche grande multi-componente, descomponer en manojos/islas individuales antes de descartar
         decomp = items[0].decompose()
         if len(decomp) > 1:
             return _safe_add_group(base_mf_cur, decomp)
         dropped_genus += 1
         return base_mf_cur
 
-    blk = 256 if len(props_list) > 256 else 16
+    blk = 16
     for i in range(0, len(props_list), blk):
         organic_mf = _safe_add_group(organic_mf, props_list[i : i + blk])
     if dropped_genus:
