@@ -1,0 +1,11 @@
+{
+  "n_verts": 1088943,
+  "n_faces": 2177882,
+  "watertight": true,
+  "euler_number": 2,
+  "genus": 0,
+  "z_min_mm": -0.0,
+  "z_max_mm": 47.539,
+  "build_time_s": 24.6,
+  "master_stl": "C:\\Users\\migue\\Antigravity\\Maker3D\\Tableros-Catan\\losetas\\pasto\\work_v02\\tile_clay_master.stl"
+}

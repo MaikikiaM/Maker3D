@@ -1656,3 +1656,27 @@ SESIÓN: 28/11/2026 - SIMULADOR INTERACTIVO DE FICHA NUMÉRICA CATÁN EN VISORES
   * Se añadió `--refresh-html` en `optimize_and_build_viewer.py` para regenerar los visores preservando los chunks GLB comprimidos en `< 1 s`, aplicándolo sobre `Visores-HTML/catan-bioma-campo-v12-pbr.html` (`55.388 MB`) y `Visores-HTML/catan-bioma-montana-v08-pbr.html` (`106.332 MB`) y sus copias en `versiones/`.
 - Resultados verificados:
   * QA en Chromium headless (`http://127.0.0.1:8806`) sobre ambos visores (`montana-v08-pbr` y `campo-v12-pbr`): `0` errores de consola/página/WebGL, presets `24/26/34 mm`, ocultar/mostrar y arrastre directo sobre el lienzo WebGL verificados (`-12.0, 22.0 mm -> 6.7, 22.8 mm` en Montaña y `0.0, 18.0 mm -> 17.6, 20.7 mm` en Campo).
+
+================================================================================
+
+SESIÓN: 28/11/2026 - BIOMA PASTO / LANA v02-PBR (RECONSTRUCCIÓN COMPLETA FLUX.1-Kontext-dev + MULTI-ATLAS 3x4K OPTIX)
+- Prompts literales del usuario:
+  * [28/11/2026 19:18]: "La montaña no se ve nada diferente tras lo de las texturas btw. Esta claro que era la falta de buenas imagenes en el campo lo que lo jodio. Hay que buscar una solucion a la falta de cuota que tienes"
+  * [28/11/2026 19:21]: "La gemini API es un uso de mi cuenta que nunca he visto o que es? Y la opcion 3 es factible? Estará al nivel de Nano Banana?"
+  * [28/11/2026 19:24]: "FLUX es un modelo IA?"
+  * [28/11/2026 19:24]: "Y para todos los paisajes del catan es mejor que Nano banana?"
+  * [28/11/2026 19:27]: "Si, hagamos una prueba pero no sobre el campo, sino sobre el bioma de lana. Hazlos por separado (de forma paralela con dos agentes o primero uno y después otro) desde 0 y los comparo cuando acabes. Quieres una imagen de referencia o puedes tirar de una?"
+  * [28/11/2026 19:32]: "Vale, necesito que me prepares un prompt para un campo que no tenga caminos ni mierdas porque es una cosa identica a la anterior y no me renta. Hace falta mas detalle ademas y mas de todo, dame un prompt "
+  * [28/11/2026 19:35]: "Es horrible.Por qué hay un río, una casa y un puente? Donde esta el campo de ovejas que es la casilla del catan mitica?"
+  * [28/11/2026 19:37]: "Esta imagen te parece buena a ti tb?"
+  * [28/11/2026 19:37]: "Esta imagen te parece buena a ti ?"
+  * [28/11/2026 19:38]: "Estit de acuerdo, No vamos a lanzar nada en paralelo btw. Tira solamente con FLUX e intenta lograr un resultado al nivel de las ultimas versiones de trigo y montaña /goal "
+- Decisiones técnicas:
+  * Tras validar la imagen de referencia aprobada por el usuario (`Tableros-Catan/losetas/pasto/work_v02/hero_ref.jpg`: pradera pura sin caminos, ríos ni casas), se diseñó desde cero la geometría estanca e imprimible `0.20 mm` en `tools/blender/build_pasto_clay.py`: terreno orgánico con relieve ondulado, `22` ovejas y corderos esculpidos (`_make_sculpted_sheep` con vellón Voronoi 3D y tapón ventral sin voladizos), `3` afloramientos calizos musgosos, arbustos y `2` árboles de copa en linde (`1` elemento menor filtrado de `55`).
+  * Se implementó `tools/generative/flux_paint_pasto.py` conectado a `black-forest-labs/FLUX.1-Kontext-dev` (ZeroGPU vía `HF_TOKEN`) usando guías semánticas `1024×1024`, pintando 4 vistas alineadas (`A_000`, `A_120`, `A_240`, `C_top` — cobertura `360° + cenit` antes del límite diario ZeroGPU).
+  * Se creó el pipeline multi-atlas `3×4K` `tools/blender/pasto_pbr_bake.py` + `tools/colab/run_pasto_pbr_colab.py` dividiendo en `Catan_Pasto_Meadow` (`1,988,971 Δ`, UV planar `71.4%`), `Catan_Pasto_Flock` (`44,076 Δ`, proxy soldado `38.6%`), `Catan_Pasto_Nature` (`136,583 Δ`, proxy soldado `33.5%`) y `Catan_Pasto_Plinth` (`9,183 Δ`, `1K` Gunmetal), con visibilidad raytraced `BVHTree` empaquetada (`np.packbits`), proyección Burt-Adelson normalizada (`S_rel ** 5.0` / `S_rel ** 32.0` evitando underflow), filtros semánticos anti-halucinación/anti-sangrado por atlas, parche toroidal aperiódico bajo copas/rocas, `fade` suavizado gaussiano (`21×21`) y shaders procedurales 3D `DetailMask` en Cycles OPTIX.
+  * Compilado el visor autónomo `Visores-HTML/catan-bioma-pasto-v02-pbr.html` (`32.511 MB`, `< 50 MB`, `87.73%` ahorro `meshopt+webp 4K`, incluye simulador interactivo de ficha Catán arrastrable), enlazado como `Bioma 4B` en `Visores-HTML/index.html` preservando `v1`, y archivado en `Tableros-Catan/losetas/pasto/versiones/v02_pbr_flux_multi_atlas/`.
+- Resultados verificados:
+  * Auditoría `mesh_and_print_audit.py --nozzle-mm 0.2 --catan-check`: `2,177,882 Δ` (`1,088,943` vértices), `watertight=True`, `euler_number=2`, `degenerate_faces=0`, `repaired=False`, `overhang_gt_deg_pct=0.26%`, `thin_wall_lt_2nozzle_pct=0.0%`, `110.8512×128.0×47.5389 mm`, `6/6` pads `25.0 mm`, cavidad imán `5.2 mm`.
+  * Horneado Colab Pro Zero-Idle GPU (`NVIDIA L4 OPTIX`, `297.4 s` Blender / `376.3 s` GPU, `DeleteRuntime` ejecutado antes de descargar -> `Runtimes activos: []`): `tile_pbr_v02.glb` (`198.61 MB`) y **`657,144` tonos RGB únicos combinados** sobre `33,869,812` píxeles pintados (`meadow`: `12,094,047 px`, `364,958` RGB; `flock`: `11,033,972 px`, `33,613` RGB; `nature`: `10,741,793 px`, `518,007` RGB).
+  * Inspección visual limpia de `audit_6views_pbr.png`, `audit_ortho_pbr.png`, `pbr_flock_closeup.png` y `pbr_trees_closeup.png`, más verificación WebGL en Chromium headless (`http://127.0.0.1:8807`).
