@@ -1592,3 +1592,15 @@ SESIÓN: 28/11/2026 - BIOMA CAMPO v09-PBR 8K (TEXTURA 4K BLOQUEADA AL CLAY)
 - Resultados verificados:
   * Colab `Tesla T4 SHAPE_HIGHMEM OPTIX` completado en `361.7 s` (`434.2 s` sesión GPU) con `DeleteRuntime` previo a la descarga; `tile_pbr_v09.glb` (`157.80 MB`).
   * Inspección visual de `audit_ortho_pbr.png`, `audit_6views_pbr.png`, `pbr_props_closeup.png` y `pbr_trees_closeup.png`: alineación `0.000 mm` de textura con cada surco/entresurco/camino y cero parches triangulares planos.
+
+SESIÓN: 28/11/2026 - BIOMA CAMPO v10-PBR 8K (HÍBRIDO TRIGO EN PIE + SURCOS ARADOS)
+- Prompts literales del usuario:
+  * [28/11/2026 12:12]: "De todas formas, cómo ha podido pasar esyo si nosotros ya estabamos con la configuracion de mantener la geometria del clay?"
+  * [28/11/2026 12:17]: "vale, el problema que estoy viendo es que, aunque se ha logrado ya lo buscado, no parece trigo por harar sino trigo harado. Así, propongo poner una parte arada y otra parte por harar, siendo, la parte harada igual a la textura que tenemos ahora y la parte por harar que se parezca mas al trigo de alguna forma.\nMas o menos al estilo de la imagen. Obviamente, el clay deberia buscar que sea factible aun imprimirlo"
+- Decisiones técnicas:
+  * Se añadió `--wheat-style hybrid` y `SEM_STANDING_WHEAT = 15` en `tools/blender/build_campo_clay.py`, conservando los surcos arados de `0.88 mm` en Parcelas `1` y `3` (y reubicando las gavillas SW hacia Parcela `3`) y poblando Parcelas `2` y `4` con un lecho continuo de rastrojo (`~1.15–1.65 mm`) más `543` manojos blue-noise (`~2,715` espigas aguzadas en abanico con granos esculpidos en chevron y cojines base solapados sin rejilla ni paredes `< 0.40 mm`).
+  * Se adaptó `tools/blender/build_campo_clay_locked_4k.py` (`standing_mask`) para restringir los percentiles de surco arado exclusivamente a las parcelas aradas y pintar un lecho de rastrojo dorado bajo las matas en pie, junto con sombreado vertical pajizo-dorado suave por vértice para `SEM_STANDING_WHEAT` en `tools/blender/campo_pbr_bake.py`.
+  * Se compiló el visor autónomo `Visores-HTML/catan-bioma-campo-v10-pbr.html` (`43.781 MiB`, `meshopt+webp 4K`, `82.57%` ahorro) enlazado como `Bioma 5L` y se archivó el snapshot completo en `Tableros-Catan/losetas/campo/versiones/v10_pbr_hybrid/` preservando `v01`–`v09` intactos.
+- Resultados verificados:
+  * Auditoría `mesh_and_print_audit.py --nozzle-mm 0.2 --catan-check`: `3,885,390 Δ`, `watertight=True`, `euler_number=2`, `degenerate_faces=0`, `repaired=False`, `overhang_gt_deg_pct=0.412%`, `thin_wall_lt_2nozzle_pct=0.0%`, `6/6` pads a `25.0 mm`, hueco de imán a `5.2 mm`.
+  * Bake 8K en Colab `NVIDIA L4 OPTIX` (`330.0 s` Blender / `402.9 s` sesión GPU) con `DeleteRuntime` previo a descarga; `tile_pbr_v10.glb` (`188.35 MB`) e inspección visual limpia de `audit_6views_clay.png`, `audit_6views_pbr.png`, `audit_ortho_pbr.png` y `pbr_props_closeup.png`.

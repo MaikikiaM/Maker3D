@@ -35,6 +35,10 @@ SEM_WHEAT_CROWN = 11
 SEM_CART_WOOD = 12
 SEM_IRON = 13
 SEM_WHEEL_BACK = 14
+SEM_STANDING_WHEAT = 15
+
+PLOUGHED_PARCELS_HYBRID = (1, 3)
+STANDING_PARCELS_HYBRID = (2, 4)
 
 
 def _tag_sem(m, sem_id: int, sem_map: Optional[Dict[int, int]]):
@@ -178,13 +182,22 @@ def _wheat_sculpt_field(
             wheat_sculpt += m * wind_swell * (0.26 + clump_amp * (0.34 * row_ridge + 0.20 * row_ridge * grain_tuft))
         return ndi.gaussian_filter(wheat_sculpt, sigma=0.65)
 
-    if wheat_style == "ploughed":
-        # Opción 2 refinada (v07): surcos de arado limpios y proporcionados (0.88 mm),
-        # lomo suavemente coronado sin bultos de "gusano" y pendiente imprimible 0.20 mm (0% >55°).
+    if wheat_style in ("ploughed", "hybrid"):
+        # Opción 2 refinada (v07) y modo híbrido (v10):
+        # En "hybrid", Parcelas 1 y 3 conservan surcos de arado limpios (0.88 mm),
+        # mientras Parcelas 2 y 4 reciben un lecho de rastrojo suave bajo las espigas 3D en pie.
         row_pitch_mm = 0.88
         for pid, ang_deg in parcel_angles_deg.items():
             m = (parcel_id == pid).astype(np.float64)
             if not np.any(m):
+                continue
+            if wheat_style == "hybrid" and pid in STANDING_PARCELS_HYBRID:
+                thatch_bed = (
+                    1.15
+                    + 0.36 * np.clip(0.5 + 0.5 * fbm_tuft, 0.0, 1.0)
+                    + 0.16 * np.clip(0.5 + 0.5 * fbm_micro, 0.0, 1.0)
+                )
+                wheat_sculpt += m * thatch_bed
                 continue
             th = math.radians(ang_deg)
             ct, st = math.cos(th), math.sin(th)
@@ -248,8 +261,13 @@ def build_campo_terrain_fields(res: int = 2560, seed: int = 209, wheat_style: st
     # Claro agrícola junto al cruce (+11.2, -13.8), claros ajustados por tipo de árbol y franja herbácea bajo las 3 vallas
     d_staging = np.hypot(X - 11.2, Y + 14.4)
     d_clear_wheel = np.hypot(X - 5.4, Y + 15.2)
+    d_clear_sheaves = np.hypot(X - 17.0, Y + 16.0)
     wheel_pocket = 1.0 - _smoothstep(2.0, 3.6, d_clear_wheel)
-    staging_mask = np.maximum(1.0 - _smoothstep(4.6, 6.4, d_staging), 1.0 - _smoothstep(4.0, 5.8, d_clear_wheel))
+    staging_mask = np.maximum.reduce([
+        1.0 - _smoothstep(4.8, 6.5, d_staging),
+        1.0 - _smoothstep(4.4, 6.1, d_clear_wheel),
+        1.0 - _smoothstep(2.0, 3.4, d_clear_sheaves),
+    ])
     d_fence = np.minimum.reduce([
         _min_dist_to_polyline(X, Y, [(-10.8, -28.0), (-4.0, -18.5)]),
         _min_dist_to_polyline(X, Y, [(7.2, 8.5), (14.5, 19.5)]),
@@ -304,6 +322,11 @@ def build_campo_terrain_fields(res: int = 2560, seed: int = 209, wheat_style: st
     )
 
     wheat_sculpt = _wheat_sculpt_field(X, Y, parcel_id, fbm_fine, res=res, seed=seed, wheat_style=wheat_style)
+    standing_mask = (
+        wheat_mask * np.isin(parcel_id, list(STANDING_PARCELS_HYBRID)).astype(np.float64)
+        if wheat_style == "hybrid"
+        else np.zeros_like(wheat_mask)
+    )
     soil_z = base_hills + terrace_bump + 0.22 * fbm_fine * rim_taper * (1.0 - 0.65 * wheel_pocket) - 0.45 * road_trench - ruts - (0.25 * staging_mask + 0.35 * wheel_pocket) * rim_taper
     dem = np.maximum(0.0, soil_z + wheat_mask * wheat_sculpt) * rim_taper
 
@@ -313,6 +336,7 @@ def build_campo_terrain_fields(res: int = 2560, seed: int = 209, wheat_style: st
         "dem": dem,
         "soil_z": np.maximum(0.0, soil_z) * rim_taper,
         "wheat_mask": wheat_mask,
+        "standing_mask": standing_mask,
         "wheat_sculpt": wheat_sculpt,
         "fbm_fine": fbm_fine,
         "road_mask": road_trench,
@@ -1097,7 +1121,182 @@ def _make_hand_plow(x: float, y: float, z: float, yaw_deg: float, sem_map: Optio
     return mf.Manifold.batch_boolean(parts, mf.OpType.Add).rotate([0.0, 0.0, yaw_deg]).translate([x, y, z - 0.08])
 
 
-def build_agricultural_props_manifold(fields: Dict[str, np.ndarray], seed: int = 707, sem_map: Optional[Dict[int, int]] = None):
+def _make_standing_wheat_stalk(
+    x: float,
+    y: float,
+    z_base: float,
+    height: float,
+    lean_x: float,
+    lean_y: float,
+    r_scale: float,
+    ph: float,
+    sem_map: Optional[Dict[int, int]] = None,
+):
+    """Espiga individual estilizada en pie: base anclada, tallo curvo y espiga aguzada con granos marcados en chevron."""
+    n_rad = 12
+    n_len = 12
+    th = np.linspace(0.0, 2.0 * math.pi, n_rad, endpoint=False)
+    rings = np.zeros((n_len, n_rad, 3), dtype=np.float64)
+    z_bot = -0.75
+    span = height - z_bot
+    for iz, s in enumerate(np.linspace(0.0, 1.0, n_len)):
+        if s <= 0.25:
+            t_b = s / 0.25
+            r_base = (0.36 * (1.0 - t_b) + 0.27 * t_b) * r_scale
+        elif s <= 0.44:
+            t_m = (s - 0.25) / 0.19
+            r_base = (0.27 * (1.0 - t_m) + 0.36 * t_m) * r_scale
+        elif s <= 0.88:
+            t_e = (s - 0.44) / 0.44
+            r_base = (0.36 * (1.0 - t_e) + 0.20 * t_e) * r_scale
+        else:
+            t_c = (s - 0.88) / 0.12
+            r_base = max(0.13, (0.20 * (1.0 - t_c) + 0.135 * t_c) * r_scale)
+
+        ear_w = max(0.0, min(1.0, (s - 0.32) / 0.15)) * (1.0 - max(0.0, (s - 0.90) / 0.10))
+        kernel = 1.0 + ear_w * (0.165 * np.cos(4.0 * th + 13.0 * s + ph) + 0.070 * np.cos(8.0 * th - 7.0 * s))
+        stalk_rib = 1.0 + (1.0 - ear_w) * 0.05 * np.cos(6.0 * th + ph)
+        rr = np.clip(r_base * kernel * stalk_rib, 0.13, 0.42)
+
+        bend = (max(0.0, (s - 0.14) / 0.86)) ** 1.50
+        rings[iz, :, 0] = x + lean_x * bend + rr * np.cos(th)
+        rings[iz, :, 1] = y + lean_y * bend + rr * np.sin(th)
+        rings[iz, :, 2] = z_base + z_bot + s * span
+
+    return _tag_sem(_loft_closed_tube(rings), SEM_STANDING_WHEAT, sem_map)
+
+
+def _make_wheat_cushion_base(
+    x: float,
+    y: float,
+    z_base: float,
+    cushion_h: float,
+    r_bot: float,
+    r_top: float,
+    lean_x: float,
+    lean_y: float,
+    ph: float,
+    sem_map: Optional[Dict[int, int]] = None,
+):
+    """Cojín/mata base estriada de trigo que enlaza manojos vecinos sin dejar huecos de tierra ni voladizos."""
+    n_rad = 22
+    n_len = 7
+    th = np.linspace(0.0, 2.0 * math.pi, n_rad, endpoint=False)
+    rings = np.zeros((n_len, n_rad, 3), dtype=np.float64)
+    z_bot = -1.25
+    span = cushion_h - z_bot
+    for iz, s in enumerate(np.linspace(0.0, 1.0, n_len)):
+        r_m = r_bot * (1.0 - 0.55 * (s ** 1.15)) + r_top * (0.55 * (s ** 1.15))
+        if s > 0.55:
+            r_m = r_bot * 0.45 * (1.0 - (s - 0.55) / 0.45) + r_top * ((s - 0.55) / 0.45)
+        flute = 1.0 + 0.10 * np.cos(10.0 * th + 2.4 * s + ph) + 0.045 * np.sin(16.0 * th - 3.2 * s)
+        rr = r_m * flute
+        bend = max(0.0, (s - 0.30) / 0.70) * 0.35
+        rings[iz, :, 0] = x + lean_x * bend + rr * np.cos(th)
+        rings[iz, :, 1] = y + lean_y * bend + rr * np.sin(th)
+        rings[iz, :, 2] = z_base + z_bot + s * span
+    return _tag_sem(_loft_closed_tube(rings), SEM_STANDING_WHEAT, sem_map)
+
+
+def build_standing_wheat_field(
+    fields: Dict[str, np.ndarray],
+    bush_centers: List[Tuple[float, float]],
+    stone_centers: List[Tuple[float, float]],
+    seed: int = 911,
+    sem_map: Optional[Dict[int, int]] = None,
+) -> List:
+    """Puebla Parcelas 2 y 4 con manojos orgánicos aleatorios (sin rejilla) de espigas aguzadas abiertas en abanico al viento."""
+    rng = np.random.default_rng(seed)
+    dem = fields["dem"]
+    wm = fields["wheat_mask"]
+    pid_arr = fields["parcel_id"]
+    fbm = fields["fbm_fine"]
+
+    placed_bundles: List[Tuple[float, float]] = []
+    bundles: List = []
+    # Muestreo blue-noise orgánico (sin filas ni patrón geométrico visible desde planta)
+    for _ in range(9500):
+        cx = float(rng.uniform(-APOTHEM + 3.8, APOTHEM - 3.8))
+        cy = float(rng.uniform(-R + 4.2, 1.5))
+        ix = max(0, min(pid_arr.shape[1] - 1, int(round((cx + R) / (2.0 * R) * (pid_arr.shape[1] - 1)))))
+        iy = max(0, min(pid_arr.shape[0] - 1, int(round((cy + R) / (2.0 * R) * (pid_arr.shape[0] - 1)))))
+        pid = int(pid_arr[iy, ix])
+        if pid not in STANDING_PARCELS_HYBRID:
+            continue
+        w_val = _bilinear(wm, cx, cy)
+        if w_val < 0.44:
+            continue
+        if any(math.hypot(cx - bx, cy - by) < 1.88 for bx, by in bush_centers):
+            continue
+        if any(math.hypot(cx - stx, cy - sty) < 1.48 for stx, sty in stone_centers):
+            continue
+        min_sp = float(rng.uniform(1.48, 1.72))
+        if any(abs(cx - px) < 1.75 and abs(cy - py) < 1.75 and math.hypot(cx - px, cy - py) < min_sp for px, py in placed_bundles):
+            continue
+        placed_bundles.append((cx, cy))
+
+        fbm_v = _bilinear(fbm, cx, cy)
+        wind_az = (math.radians(-34.0) if pid == 2 else math.radians(52.0)) + 0.42 * math.sin(cx / 11.5 + cy / 13.0)
+        cz = Z_BASE - 0.55 + _bilinear(dem, cx, cy)
+        h_wave = 1.90 + 0.72 * (0.5 + 0.5 * math.sin(cx / 7.2 - cy / 8.5 + 1.3 * fbm_v)) + float(rng.uniform(-0.22, 0.28))
+        h_scale = (0.50 + 0.50 * w_val)
+
+        lean_c_x = 0.24 * math.cos(wind_az)
+        lean_c_y = 0.24 * math.sin(wind_az)
+        ph0 = float(rng.uniform(0.0, 6.28))
+        parts_b = [
+            _make_wheat_cushion_base(
+                cx, cy, cz,
+                cushion_h=0.82 * h_scale,
+                r_bot=1.24 * (0.85 + 0.15 * w_val),
+                r_top=0.62,
+                lean_x=lean_c_x,
+                lean_y=lean_c_y,
+                ph=ph0,
+                sem_map=sem_map,
+            )
+        ]
+
+        ang0 = float(rng.uniform(0.0, 2.0 * math.pi))
+        n_outer = 4
+        # 1 espiga central protagonista + 4 laterales inclinadas en abanico orgánico (sin aspecto de dedos paralelos)
+        ear_specs = [(0.0, 0.0, 1.05, 0.0)]
+        for k in range(n_outer):
+            ak = ang0 + k * (2.0 * math.pi / n_outer) + float(rng.uniform(-0.25, 0.25))
+            rk = float(rng.uniform(0.32, 0.44))
+            hm = float(rng.uniform(0.68, 0.92))
+            splay = float(rng.uniform(0.18, 0.30))
+            ear_specs.append((rk * math.cos(ak), rk * math.sin(ak), hm, ak if splay > 0 else 0.0))
+
+        for idx_e, (ox, oy, hm, ak) in enumerate(ear_specs):
+            sx, sy = cx + ox, cy + oy
+            sz = Z_BASE - 0.55 + _bilinear(dem, sx, sy)
+            eh = max(1.1, h_wave * h_scale * hm)
+            lm = 0.46 * (eh / 2.0)
+            splay_mag = 0.24 if idx_e > 0 else 0.0
+            lx = lm * math.cos(wind_az) + splay_mag * math.cos(ak)
+            ly = lm * math.sin(wind_az) + splay_mag * math.sin(ak)
+            parts_b.append(
+                _make_standing_wheat_stalk(
+                    sx, sy, sz + 0.12, eh, lx, ly,
+                    r_scale=float(rng.uniform(0.88, 1.00)),
+                    ph=float(rng.uniform(0.0, 6.28)),
+                    sem_map=sem_map,
+                )
+            )
+
+        bundles.append(mf.Manifold.batch_boolean(parts_b, mf.OpType.Add))
+
+    print(f"[CampoClay Hybrid] Matas orgánicas sin rejilla en Parcelas {STANDING_PARCELS_HYBRID}: {len(bundles)} manojos (~{len(bundles) * 5} espigas).", flush=True)
+    return bundles
+
+
+def build_agricultural_props_manifold(
+    fields: Dict[str, np.ndarray],
+    seed: int = 707,
+    wheat_style: str = "v05",
+    sem_map: Optional[Dict[int, int]] = None,
+):
     rng = np.random.default_rng(seed)
     dem = fields["dem"]
     d_road = fields["d_road"]
@@ -1216,6 +1415,8 @@ def build_agricultural_props_manifold(fields: Dict[str, np.ndarray], seed: int =
         (-13.5, 17.5, 20.0, 0.72),
         (-15.8, 16.0, -25.0, 0.68),
     ]
+    if wheat_style == "hybrid":
+        sheaf_specs[:2] = [(22.2, 7.2, 15.0, 0.74), (24.2, 5.6, -28.0, 0.68)]
     for sx, sy, syaw, ss in sheaf_specs:
         sz = Z_BASE - 0.55 + _bilinear(dem, sx, sy)
         props.append(_make_wheat_sheaf(sx, sy, sz, syaw, ss, sem_map=sem_map))
@@ -1226,10 +1427,14 @@ def build_agricultural_props_manifold(fields: Dict[str, np.ndarray], seed: int =
     px, py = 11.4, -17.0
     props.append(_make_hand_plow(px, py, Z_BASE - 0.55 + _bilinear(dem, px, py), yaw_deg=28.0, sem_map=sem_map))
 
+    if wheat_style == "hybrid":
+        bundles_list = build_standing_wheat_field(fields, bush_centers, stone_centers, seed=seed + 204, sem_map=sem_map)
+        props.extend(bundles_list)
+
     print(
         f"[CampoClay v2.1] Props: {len(oak_spots)} frondosos + {len(cypress_spots)} cipreses en lindes, "
         f"{len(bush_centers)} arbustos, {len(stone_centers)} piedras, {len(fence_segments)} vallas, "
-        f"{len(bale_specs)} balas, {len(sheaf_specs)} gavillas, rueda y arado.",
+        f"{len(bale_specs)} balas, {len(sheaf_specs)} gavillas, rueda y arado (total bloques={len(props)}).",
         flush=True,
     )
     return props
@@ -1257,26 +1462,34 @@ def run_build_geometry(base_stl: Path, out_dir: Path, n_seg: int = 760, res_dem:
     terrain_mf = _tag_sem(build_terrain_cap_manifold(fields["dem"], n_seg=n_seg), SEM_TERRAIN, sem_map)
 
     print("[CampoClay v2.2 3/4] Construyendo props agrícolas semánticos y verificando genus==0...", flush=True)
-    props_list = build_agricultural_props_manifold(fields, seed=707, sem_map=sem_map)
+    props_list = build_agricultural_props_manifold(fields, seed=707, wheat_style=wheat_style, sem_map=sem_map)
 
     base_mf = _tag_sem(_stl_to_manifold(base_stl), SEM_PLINTH, sem_map)
 
-    # Unión rápida por bloques de 16 manteniendo original_ids semánticos intactos
+    # Unión jerárquica rápida manteniendo original_ids semánticos intactos y genus==0 estricto
     organic_mf = terrain_mf
     dropped_genus = 0
-    for i in range(0, len(props_list), 16):
-        grp = props_list[i : i + 16]
-        grp_mf = _batch_compose_manifolds(grp, chunk=16)
-        cand = organic_mf + grp_mf
+
+    def _safe_add_group(base_mf_cur, items):
+        nonlocal dropped_genus
+        grp_mf = _batch_compose_manifolds(items, chunk=24)
+        cand = base_mf_cur + grp_mf
         if cand.genus() == 0 and len(cand.decompose()) == 1:
-            organic_mf = cand
-        else:
-            for pr in grp:
-                c2 = organic_mf + pr
-                if c2.genus() == 0 and len(c2.decompose()) == 1:
-                    organic_mf = c2
-                else:
-                    dropped_genus += 1
+            return cand
+        if len(items) > 1:
+            mid = len(items) // 2
+            base_mf_cur = _safe_add_group(base_mf_cur, items[:mid])
+            return _safe_add_group(base_mf_cur, items[mid:])
+        # Si es un único paquete multi-componente (compose de tallos), descomponer por tallo antes de descartar
+        decomp = items[0].decompose()
+        if len(decomp) > 1:
+            return _safe_add_group(base_mf_cur, decomp)
+        dropped_genus += 1
+        return base_mf_cur
+
+    blk = 256 if len(props_list) > 256 else 16
+    for i in range(0, len(props_list), blk):
+        organic_mf = _safe_add_group(organic_mf, props_list[i : i + blk])
     if dropped_genus:
         print(f"[CampoClay v2.2] Filtrados {dropped_genus} props con micro-túnel para garantizar genus=0.", flush=True)
     master_mf = base_mf + organic_mf
@@ -1324,6 +1537,7 @@ def run_build_geometry(base_stl: Path, out_dir: Path, n_seg: int = 760, res_dem:
         dem=fields["dem"].astype(np.float32),
         soil_z=fields["soil_z"].astype(np.float32),
         wheat_mask=fields["wheat_mask"].astype(np.float32),
+        standing_mask=fields["standing_mask"].astype(np.float32),
         wheat_sculpt=fields["wheat_sculpt"].astype(np.float32),
         fbm_fine=fields["fbm_fine"].astype(np.float32),
         road_mask=fields["road_mask"].astype(np.float32),
@@ -1521,7 +1735,7 @@ def main() -> None:
     p.add_argument("--dem-res", type=int, default=2560)
     p.add_argument("--res", type=int, default=1024)
     p.add_argument("--samples", type=int, default=24)
-    p.add_argument("--wheat-style", choices=["v05", "fine", "ploughed"], default="v05")
+    p.add_argument("--wheat-style", choices=["v05", "fine", "ploughed", "hybrid"], default="v05")
     args = p.parse_args(argv)
 
     base_stl = Path(args.base_stl).resolve()

@@ -61,6 +61,8 @@ def generate_clay_locked_4k(work_dir: Path, res: int = 4096, seed: int = 409) ->
     de = _upsample(f["de"], res)
     dv = _upsample(f["dv"], res)
     pid = _upsample(f["parcel_id"], res, nearest=True).astype(np.int32)
+    sm_raw = f["standing_mask"] if "standing_mask" in f.files else None
+    standing_m = np.clip(_upsample(sm_raw, res), 0.0, 1.0) if sm_raw is not None else np.zeros((res, res), dtype=np.float32)
 
     xs = np.linspace(-R, R, res, dtype=np.float32)
     ys = np.linspace(-R, R, res, dtype=np.float32)
@@ -72,8 +74,9 @@ def generate_clay_locked_4k(work_dir: Path, res: int = 4096, seed: int = 409) ->
     rng = np.random.default_rng(seed + 99)
     n_speck = rng.normal(0.0, 1.0, size=(res, res)).astype(np.float32)
 
-    # 1. Cálculo exacto de cresta vs valle REAL del clay (`wheat_sculpt`)
-    pure_ws = ws[wm > 0.85]
+    # 1. Cálculo exacto de cresta vs valle REAL del clay (`wheat_sculpt` solo en parcelas aradas)
+    ploughed_sel = (wm > 0.85) & (standing_m < 0.05)
+    pure_ws = ws[ploughed_sel] if np.any(ploughed_sel) else ws[wm > 0.85]
     ws_lo = float(np.percentile(pure_ws, 4.0))
     ws_hi = float(np.percentile(pure_ws, 96.0))
     ridge_t = np.clip((ws - ws_lo) / max(ws_hi - ws_lo, 0.10), 0.0, 1.0)
@@ -168,6 +171,14 @@ def generate_clay_locked_4k(work_dir: Path, res: int = 4096, seed: int = 409) ->
     )
 
     # Mezcla exacta usando las mismas máscaras del clay (`0.000 mm` de desfase)
+    # En parcelas de trigo en pie (`standing_m > 0`), pintar lecho dorado cálido bajo las matas 3D (sin franjas de tierra oscura)
+    if np.any(standing_m > 0.05):
+        thatch_lo = np.array([0.54, 0.37, 0.13], dtype=np.float32)
+        thatch_hi = np.array([0.82, 0.62, 0.24], dtype=np.float32)
+        thatch_t = np.clip(0.42 + 0.38 * stalk_fibers + 0.18 * n_grain + 0.08 * n_macro, 0.0, 1.0)[..., None]
+        standing_bed_rgb = thatch_lo[None, None, :] * (1.0 - thatch_t) + thatch_hi[None, None, :] * thatch_t
+        wheat_rgb = wheat_rgb * (1.0 - standing_m[..., None]) + standing_bed_rgb * standing_m[..., None]
+
     outer_mask = 1.0 - _smoothstep(3.8, 5.2, de) * _smoothstep(10.3, 11.7, dv)
     fence_verge = (1.0 - fcl) * (1.0 - np.clip(rm * 1.5, 0.0, 1.0))
     slate_rim = np.array([0.27, 0.26, 0.23], dtype=np.float32)

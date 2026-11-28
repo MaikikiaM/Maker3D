@@ -43,6 +43,7 @@ SEM_WHEAT_CROWN = 11
 SEM_CART_WOOD = 12
 SEM_IRON = 13
 SEM_WHEEL_BACK = 14
+SEM_STANDING_WHEAT = 15
 
 
 def _srgb_to_linear(rgb: np.ndarray) -> np.ndarray:
@@ -186,7 +187,9 @@ def compute_semantic_corner_attributes(
         # Factor de altura de espiga normalizado al rango real del cultivo (compatible v05 / fine / ploughed)
         ws_field = fields["wheat_sculpt"]
         wm_field = fields["wheat_mask"]
-        pure_ws = ws_field[wm_field > 0.85]
+        sm_field = fields["standing_mask"] if "standing_mask" in fields else np.zeros_like(wm_field)
+        ploughed_sel = (wm_field > 0.85) & (sm_field < 0.05)
+        pure_ws = ws_field[ploughed_sel] if np.any(ploughed_sel) else ws_field[wm_field > 0.85]
         if len(pure_ws) > 100:
             ws_lo = float(np.percentile(pure_ws, 4.0))
             ws_hi = float(np.percentile(pure_ws, 97.0))
@@ -357,17 +360,37 @@ def compute_semantic_corner_attributes(
         f_rough[m] = 0.90
         f_bump[m] = 0.35
 
-    # Suavizado por vértice dentro de cada slot semántico (props 2..14 sin caras triangulares planas ni sangrado entre slots)
+    # 15. Espigas y matas de trigo alto en pie (`SEM_STANDING_WHEAT`): base paja cálida->espiga dorada
+    m = face_slot == SEM_STANDING_WHEAT
+    if np.any(m):
+        soil_v = Z_BASE + _bilinear_arr(fields["soil_z"], V_fc[m, 0], V_fc[m, 1])
+        h_rel = np.clip((V_fc[m, 2] - soil_v - 0.65) / 3.05, 0.0, 1.0)
+        stalk_var = 0.93 + 0.13 * np.clip(_bilinear_arr(fields["fbm_fine"], V_fc[m, 0], V_fc[m, 1]), -1.0, 1.0)
+        t_tip = np.clip(0.74 * h_rel + 0.26 * prom_f[m] + 0.09 * (noise_f[m] - 0.5), 0.0, 1.0)
+        c_low = np.array([0.58, 0.40, 0.14], dtype=np.float32)
+        c_mid = np.array([0.84, 0.64, 0.24], dtype=np.float32)
+        c_hi = np.array([0.97, 0.85, 0.46], dtype=np.float32)
+        rgb_sw = np.where(
+            (t_tip < 0.48)[:, None],
+            c_low + (c_mid - c_low) * (t_tip / 0.48)[:, None],
+            c_mid + (c_hi - c_mid) * ((t_tip - 0.48) / 0.52)[:, None],
+        )
+        f_srgb[m] = np.clip(rgb_sw * stalk_var[:, None], 0.03, 0.98)
+        f_rough[m] = 0.78
+        f_bump[m] = 0.88
+        f_nb_mix[m] = 0.0
+
+    # Suavizado por vértice dentro de cada slot semántico (props 2..15 sin caras triangulares planas ni sangrado entre slots)
     f_lin = _srgb_to_linear(f_srgb)
     loop_col = np.ones((n_f * 3, 4), dtype=np.float32)
     loop_col[:, :3] = np.repeat(f_lin, 3, axis=0)
     if ter_loop_lin is not None:
         loop_col.reshape(n_f, 3, 4)[m_ter, :, :3] = ter_loop_lin.reshape(-1, 3, 3)
 
-    # Para slots orgánicos 2..14 promediamos color lineal por (vértice, slot) eliminando facetas de color sin sangrar fronteras
+    # Para slots orgánicos 2..15 promediamos color lineal por (vértice, slot) eliminando facetas de color sin sangrar fronteras
     v_slot_sum = np.zeros((len(V), 3), dtype=np.float32)
     v_slot_cnt = np.zeros(len(V), dtype=np.float32)
-    for sid in range(2, 15):
+    for sid in range(2, 16):
         ms = face_slot == sid
         if not np.any(ms):
             continue
