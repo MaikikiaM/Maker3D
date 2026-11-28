@@ -1630,3 +1630,17 @@ SESIÓN: 28/11/2026 - BIOMA CAMPO v12-PBR (MULTI-ATLAS 3x4K REAL MICRO-TEXEL + S
 - Resultados verificados:
   * Conteo real en mapas horneados (`baked_{terrain,props,wheat}_albedo.png` `4096×4096`, `baked_*_orm.png` `2048×2048`): `terrain` = `11,346,981 px` (`67.6%`, `154,459` RGB), `props` = `16,005,833 px` (`95.4%` con dilatación, `104,226` RGB), `wheat` = `12,613,739 px` (`75.2%`, `4,272` RGB) -> **`207,375` colores RGB únicos totales** en `Tesla T4 OPTIX` (`767.9 s` Blender / `848.7 s` GPU, `DeleteRuntime` previo a descarga -> `tile_pbr_v12.glb` `285.39 MB`).
   * Inspección visual limpia de `pbr_props_closeup.png`, `pbr_trees_closeup.png`, `audit_ortho_pbr.png` y `audit_6views_pbr.png` más verificación WebGL sin errores en Chromium headless.
+
+SESIÓN: 28/11/2026 - BIOMA MONTAÑA v08-PBR (MULTI-ATLAS 3x4K REAL MICRO-TEXEL + SHADERS PROCEDURALES 3D)
+- Prompts literales del usuario:
+  * [28/11/2026 18:40]: "La montaña tiene aplicado este metodo?"
+  * [28/11/2026 18:41]: "Pues haz una nueva version mejorada"
+- Decisiones técnicas:
+  * Se verificó que `montana v07-shrubs8k` utilizaba un único atlas maestro `8K` (reducido a `1×4K` al compilar el visor WebGL) proyectado por Burt-Adelson desde 16 cámaras Nano Banana + Quilt 2K, sin separación Multi-Atlas ni shaders procedurales 3D `DetailMask`.
+  * Preservando al 100% la geometría estanca e imprimible `v07` (`6,149,730 Δ`, `watertight=True`, `χ=2`, `overhangs=0.162%`, `thin_wall=0.0%`, `--nozzle-mm 0.2`) y sus normales continuas por bucle (`corner_normals` + `normals_split_custom_set`), se crearon `tools/blender/montana_pbr_bake.py` y `tools/colab/run_montana_pbr_colab.py` dividiendo la malla por terciles de cota `Z` en 3 atlas `4K` dedicados (`Catan_Montana_Summits` `Z>=37.70mm` `2,050,068 Δ`, `Catan_Montana_Cliffs` `30.02..37.70mm` `2,047,523 Δ`, `Catan_Montana_Valley` `<30.02mm` `2,050,560 Δ` + `Plinth 1K`).
+  * Para evitar la fragmentación causada por vértices duplicados de costuras `glTF` en `tile_viewer.glb` (`6.20M` verts -> `6.1%`), `_unwrap_via_welded_proxy` suelda (`remove_doubles`), decima (`0.018` cumbres/escarpes, `0.030` valle/arbustos), empaqueta con `Smart 89° + pack_islands(CONCAVE)` y transfiere UVs por triángulo con `BVHTree`, elevando el relleno UV real a **`41.6%` Summits**, **`42.8%` Cliffs** y **`21.3%` Valley**.
+  * El shader en Cycles evalúa por téxel sobre `UV_Src` (`baked_albedo.png` 8K + `macro_hp_height_8k.png` 8K): estratos `Wave Z` + fractura `Voronoi` + grano mineral en granito, ventisca `Wave DIAGONAL` + cristales en nieve, células `Voronoi` foliares en arbustos/musgo, modulación de roughness y AO raytraced inter-objetos.
+  * Compilado `Visores-HTML/catan-bioma-montana-v08-pbr.html` (`106.32 MB`, `meshopt+webp 3×4K`, `82.95%` ahorro sobre `490.22 MB` raw), excluido en `.gitignore`, enlazado en `Visores-HTML/index.html` preservando `v01`–`v07` y archivado en `Tableros-Catan/losetas/montana/versiones/v08_pbr_multi_atlas/`.
+- Resultados verificados:
+  * Horneado `NVIDIA L4 OPTIX` en Colab (`356.7 s` Blender / `448.2 s` GPU, `DeleteRuntime` inmediato antes de descargar) -> `tile_pbr_v08.glb` (`467.51 MB`) y **`612,029` tonos RGB únicos** (`summits`: `10,686,622 px` [`63.7%`], `242,926` RGB; `cliffs`: `10,945,193 px` [`65.2%`], `526,725` RGB; `valley`: `7,075,453 px` [`42.2%`], `472,081` RGB).
+  * Inspección visual limpia de `pbr_peaks_closeup.png`, `pbr_valley_closeup.png`, `audit_ortho_pbr.png` y `audit_6views_pbr.png` (cero costuras) y verificación WebGL sin errores en Chromium headless.
