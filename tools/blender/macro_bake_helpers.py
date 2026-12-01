@@ -51,7 +51,7 @@ def configure_cycles_device(scene: bpy.types.Scene, device_pref: str = "auto") -
     if pref != "cpu":
         try:
             cprefs = bpy.context.preferences.addons["cycles"].preferences
-            for backend in ("OPTIX", "CUDA"):
+            for backend in ("OPTIX", "CUDA", "HIP"):
                 try:
                     cprefs.compute_device_type = backend
                     devs = list(cprefs.get_devices_for_type(backend))
