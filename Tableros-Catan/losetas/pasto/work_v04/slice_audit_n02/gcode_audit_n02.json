@@ -1,0 +1,25 @@
+{
+  "slicer_header": {
+    "estimated_time": "1d 1h 59m 47s",
+    "layer_count": "706",
+    "filament_length_mm": "27810.61",
+    "filament_weight_g": "84.28"
+  },
+  "total_retractions": 94618,
+  "total_travels": 224013,
+  "total_travel_m": 418.52,
+  "z_gt_29.0_retractions": 73315,
+  "z_gt_29.0_travels": 161134,
+  "z_gt_29.0_travel_m": 192.88,
+  "z_gt_29.0_extrusion_segs": 559200,
+  "wheat_band_29_33_8_layers": 161,
+  "wheat_band_retractions": 49796,
+  "wheat_band_travels": 107781,
+  "wheat_band_travel_m": 119.87,
+  "wheat_band_south_parcel24_retractions": 49721,
+  "wheat_band_max_retracts_per_layer": 848,
+  "wheat_band_max_south_retracts_per_layer": 848,
+  "wheat_band_mean_retracts_per_layer": 309.3,
+  "slice_elapsed_s": 710.3,
+  "sliced_3mf": "C:\\Users\\migue\\Antigravity\\Maker3D\\Tableros-Catan\\losetas\\pasto\\work_v04\\slice_audit_n02\\tile_clay_master_a1_n02.gcode.3mf"
+}
