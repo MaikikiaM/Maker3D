@@ -85,11 +85,14 @@ Antes de escribir código o generar geometría, consultar `.agents/skills/maker3
 
 ---
 
-## 5. Protocolo Zero-Idle GPU en Google Colab Pro (Eficiencia Estricta de Créditos)
+## 5. Protocolo Colab Pro Heavy-Compute (`A100` / `L4` + Caché Persistente Drive)
 
-Para evitar quemar unidades de `Google Colab Pro` (`NVIDIA L4` / `A100` / `G4` / `T4`) en transferencias HTTP ni en cómputo CPU mono-hilo:
-1. **Prohibido encender GPU antes de subir insumos:** Toda subida previa debe ejecutarse con **GPU apagada (`0` créditos)** usando `tools/colab/drive_staging.py` (`drive.file` sobre `Maker3D_Colab_Staging`). Dentro del runtime solo se transfiere por red interna Google Drive ↔ Colab (`< 3s`) y se llama a `DeleteRuntime` **antes** de descargar el resultado al PC local.
-2. **Separación estricta CPU Local vs GPU OptiX (`prep-local` → `gpu-bake-only` → `finalize-local`):**
-   - **PC Local (`0` créditos):** alineación OpenCV, `--stage prep-local` (compresión `.blend` + caché exacta de visibilidad `BVHTree` en `macro_vis_cache.npz` con `np.packbits`), `--stage finalize-local` (esculpido 3D anti-cráter limitado a `slope >= 42°`, STL `293 MB`, GLB `399 MB`, auditoría FDM).
-   - **Colab `L4` (`~2–2.5 min` facturables):** exclusivamente `--stage gpu-bake-only --device gpu` (abortando de inmediato si Cycles cae a CPU).
-3. **Handshake fail-fast, telemetría `t=0s` y `flush=True`:** Verificar el kernel con sonda rápida `__KERNEL_OK__` (`< 25s`) al conectar, iniciar el hilo `[TELEM]` antes de bajar datos y mantener `sys.stdout.reconfigure(line_buffering=True)` en scripts Blender.
+Para aprovechar al máximo la potencia de `Google Colab Pro` (`NVIDIA A100` / `L4`) sin desperdiciar tiempo en descargas ni dejar runtimes colgados tras terminar:
+1. **Caché persistente en Drive (`Maker3D_Colab_Cache`):** Almacenar en Drive los binarios pesados reutilizables (`blender-5.3.0-linux-x64.tar.xz`, herramientas) para montarlos/copiarlos en segundos en cada sesión GPU, evitando descargas repetidas desde Internet.
+2. **Pre-staging Drive sin GPU viva:** Subir paquetes `.tar` de escena vía `tools/colab/drive_staging.py` antes de crear el runtime y ejecutar `DeleteRuntime` automáticamente en el bloque `finally` al finalizar el job.
+3. **Cargas pesadas objetivo en GPU (`OPTIX` / `CUDA`):**
+   - Esculpido `OpenVDB` / malla de alta densidad (`5M–9M Δ`, siempre `<= 10M Δ` en STL master).
+   - Horneado Multi-Atlas de máxima fidelidad (`3×4K`–`3×8K` `Albedo` + `Normal` + `ORM 4K`, `16–32` muestras de bake y `24–32` muestras reales de `AmbientOcclusion` inter-objetos).
+   - Renders de auditoría `2048×2048` a `64–128` muestras `Cycles OPTIX + Denoise`, además de lotes multi-bioma (`--work-dirs`).
+   - Descartar `TRELLIS.2` y `Hunyuan3D` para losetas completas y props arquitectónicos finos (usar CAD/Blender/Manifold explícito + texturizado/horneado `OPTIX`).
+4. **Local CPU (`0` latencia):** Validar topología (`mesh_and_print_audit.py`), laminar `0.20 mm` (`OrcaSlicer`/`Bambu Studio`), compilar visores WebGL (`gltf-transform.cmd`) y probar `HIP` local solo para prototipos rápidos.

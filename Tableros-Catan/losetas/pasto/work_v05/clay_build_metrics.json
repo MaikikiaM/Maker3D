@@ -1,0 +1,11 @@
+{
+  "n_verts": 2208544,
+  "n_faces": 4420384,
+  "watertight": true,
+  "euler_number": -1648,
+  "genus": 825,
+  "connected_components": 1,
+  "z_min_mm": -0.0,
+  "z_max_mm": 42.719,
+  "build_time_s": 52.0
+}

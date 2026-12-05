@@ -1742,3 +1742,28 @@ SESIÓN: 01/12/2026 - BIOMA PASTO / OVEJAS v04-PBR (MULTI-ATLAS 3×4K BLOQUEADO 
   * Despliegue Multi-Atlas en `pasto_v04_gpu_bake.blend` (`90.1 MB`): `Catan_Pasto_Terrain` (`2,176,873 Δ`, UV planar), `Catan_Pasto_Structures` (`548,168 Δ`, `Smart89+CONCAVE`), `Catan_Pasto_Flock` (`180,485 Δ`, `Smart89+CONCAVE`) y `Catan_Pasto_Plinth` (`1K` Gunmetal).
   * Colab Pro devolvió `NO_RUNTIMES` en todas las GPUs (`0` créditos consumidos); añadido fallback `HIP` en `macro_bake_helpers.py` y ejecutado horneado completo `3×(4K Albedo, 4K Normal, 2K ORM)` + `12` renders PBR + AO raytraced inter-objetos en GPU local `AMD Radeon(TM) 860M Graphics (HIP)` en `476.9 s` (`0` créditos Colab).
   * Exportado `tile_pbr_v04.glb` (`230.03 MB`), generado visor WebGL autónomo `Visores-HTML/catan-bioma-pasto-v04-pbr.html` (`40.221 MB`, `86.9%` ahorro Meshopt+WebP `4K`, enlazado como `Bioma 4E`) y archivado en `Tableros-Catan/losetas/pasto/versiones/v04_pbr_multi_atlas/`.
+
+
+================================================================================
+
+SESIÓN: 05/12/2026 - PROTOCOLO COLAB HEAVY-COMPUTE + PASTO v05-PBR (CAMINOS CONECTADOS + SUPERFICIE VIVA + OPTIX 4K/96S)
+- Prompts literales del usuario:
+  * [03/12/2026 11:54]: "Siento que no estamos aprovechando suficientemente colab. Solo se activa durante un tiempo muy corto y podriamso realmente cargar cosas muchos mas pesadas y aprovecharlo mucho mas, no crees?"
+  * [03/12/2026 11:56]: "Resulta que los creditos de colab son mucho mas aprovechables de lo estimado, por lo que vamos a cambiar la aproximacion"
+  * [03/12/2026 11:57]: "TRELLIS y Hunyuan seguro que funcionan bien? Anteriormente han resultado muy mal"
+  * [03/12/2026 11:58]: "Por cierto, no se si te has dado cuenta (yo hasta ahora no) pero los caminos estan todos cortados. Tienen poquisimo sentido..."
+  * [03/12/2026 11:59]: "Ademas, tambien se ve rara la superficie respecto al bioma de trigo o al de piedra, no sé por qué. Tiene una textura bastante rara "
+  * [03/12/2026 12:03]: "Vale, y una cosa. Podriamos simplemente subir la calidad de las pasadas para aumentar aun mas el flujo pesado de colabç"
+  * [03/12/2026 14:14]: "estamos usando esto?"
+  * [05/12/2026 18:49]: "Si, ejecutalo"
+  * [05/12/2026 18:52]: "No me salio nada"
+  * [05/12/2026 18:56]: "hecho"
+- Decisiones técnicas y verificaciones:
+  * **Regla `.agents/rules/maker3d-architecture.md` (Sección 5 `Protocolo Colab Pro Heavy-Compute`):** Cambio de bursts mínimos a flujos GPU pesados en Colab Pro (`Maker3D_Colab_Cache` persistente para `blender-5.3.0-linux-x64.tar.xz`, prioridad `A100` -> `L4` -> `G4` -> `T4`, horneado `3×4K–3×8K`, `16–32` muestras, `2048px @ 64–128s`, rechazo explícito de `TRELLIS.2`/`Hunyuan3D` para losetas complejas y `DeleteRuntime` obligatorio antes de descargar).
+  * **Rediseño Clay `Pasto v05` (`tools/blender/build_pasto_v05_clay.py`):**
+    - Red viaria `MAIN_PATHS` verificada con `verify_paths_vs_barriers()` (`PATHS_OK`): `0` cruces contra las `12` vallas abiertas, `2` muros de piedra seca o `2` cobertizos, y salida natural sin callejones cortados en césped.
+    - Superficie viva con `137` guijarros calizos + `35` micro-grupos facetados, `49` ovejas, eliminación de discos planos y malla verificada en `work_v05/audit_v05/audit_report.json`: `2,208,543` vértices, `4,420,384` triángulos, `is_watertight: true`, `manifold_valid: true`, `pymeshlab_non_manifold_edges: 0`, `pymeshlab_boundary_edges: 0`, `pymeshlab_connected_components: 1`, `degenerate_faces: 0`, `thin_wall_lt_2nozzle_pct: 0.0%`, `overhang_gt_deg_pct: 2.304%`, `volume_cm3: 311.629`, `catan_dims_ok: true`, `magnet_cavity_ok: true` (`5.2 mm`), `pads_flat_25mm_ok: true` (`6/6` a `25.0 mm`), `euler_number: -1649` (impar por fusión STL).
+  * **Mapas 8K y Horneado Heavy-Compute (`tools/blender/pasto_v05_pbr_bake.py` + `tools/colab/run_pasto_v05_heavy_colab.py`):**
+    - `terrain_albedo_hq.png` (`96.91 MB`, `8192×8192`) + `terrain_bump_hq.png` (`8192×8192`) con micro-grano `64 px/mm`, Normal Map reforzado (`Distance=0.34, bump_w=0.72` en lugar de `0.15/0.28`) y veta de madera fibrosa con `Noise` sin rayas horizontales `Wave Z`.
+    - Renovado token OAuth (`DRIVE_STAGING_READY: True`, `SUBSCRIPTION_TIER_PRO`), cacheado `Blender 5.3.0` en `Maker3D_Colab_Cache` y ejecutado horneado en `Tesla T4 SHAPE_STANDARD` (`A100/L4/G4/T4_HIGHMEM` en `NO_RUNTIMES`; auto-adaptado `8192 -> 4096 px` por `12.7 GB` RAM): `3×(4096px Albedo, 4096px Normal, 2048px ORM)` + `12` renders `2048px @ 96s OPTIX` en `1590.1 s` (`gpu_elapsed_s: 1676.1 s`), `DeleteRuntime` ejecutado (`[]`), `tile_pbr_v05.glb` (`284.07 MB`, `46,562` tonos RGB muestreados en `pbr_finalize_metrics.json`).
+  * **Visor WebGL y Archivo:** Generado `Visores-HTML/catan-bioma-pasto-v05-pbr.html` (`55.571 MB` > `50 MB`, excluido en `.gitignore`, `85.34%` ahorro Meshopt+WebP `4K`), verificado en navegador headless con `0` errores consola/página/WebGL (`8/8` HTTP `200 OK`), enlazado como `Bioma 4F` en `Visores-HTML/index.html` y archivado en `Tableros-Catan/losetas/pasto/versiones/v05_pbr_heavy_colab/`.
